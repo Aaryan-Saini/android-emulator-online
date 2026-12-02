@@ -48,7 +48,7 @@ Getting someone to try an Android app is clumsy. You send an APK they have to si
 
 - **Standard or Light phone**, chosen per session. A Light phone uses about 2.5 GB of memory instead of about 4 GB and opens apps faster.
 - A frozen spare phone is kept ready, so a new visitor gets a phone in about 2.5 seconds while the spare uses no CPU.
-- Phones nobody is watching are frozen (0% CPU). A crashed phone is replaced on its own, with the app reinstalled.
+- Standard phones nobody is watching are frozen (0% CPU); Light phones only stop their video, because their Wi-Fi doesn't survive a freeze. A crashed phone is replaced on its own, with the app reinstalled.
 - Phones and sessions survive a server restart: visitors reconnect automatically.
 
 <p align="center"><img src="docs/phone-kinds.png" alt="The phone menu in the page header: Standard phone, full Android 15 that looks and works like a real phone; Light phone, uses about 2.5 GB of memory and opens apps faster" width="460"></p>
@@ -81,8 +81,10 @@ git clone https://github.com/Aaryan-Saini/android-emulator-online.git
 cd android-emulator-online
 npm install
 npm run setup     # once, 5–10 minutes: builds the clean phone every session starts from
-npm start         # open http://localhost:3000
+npm run live      # starts it in its own window and opens http://localhost:3000
 ```
+
+`npm run live -- status` shows whether it's running and how many phones are on, and `npm run live -- stop` stops it and every phone. On Windows, `npm run shortcut` puts an icon on your desktop that does the same as `npm run live`. Prefer to watch the log in this terminal? Use `npm start` instead.
 
 Drop an APK on the page and it opens on a phone. Copy the link to share it.
 
@@ -120,9 +122,9 @@ Measured on an Intel i5-9500 (6 cores) with 32 GB of RAM, no GPU acceleration, o
 | New visitor gets a phone (frozen spare ready) | about 2.5 s | |
 | Switch to an account signed in before | about 4 s | |
 | Scrolling a list, typical frame | about 22 ms | |
-| Phone nobody is watching | 0% CPU, frozen | |
+| Phone nobody is watching | 0% CPU, frozen | keeps running, video stopped |
 
-Two phones busy at the same time on 6 cores roughly triples frame times, so on a machine like this one phone at a time (`MAX_DEVICES=1`) feels best.
+Two phones busy at the same time on 6 cores roughly triples frame times. By default you can open as many phones as memory holds; if you want the smoothest single phone, set `MAX_DEVICES=1`.
 
 ## How it works
 
@@ -153,6 +155,8 @@ flowchart LR
 **Test accounts.** Click **+ Add account** beside the phone, give it a name, a username and a password, then switch roles with one click. Accounts can be changed on the computer this runs on, or in the browser that uploaded the app; visitors from elsewhere only get the one-click list.
 
 **Standard or Light phone.** Pick it in the page header; your browser remembers the choice. A Light phone has no status bar or swipe gestures, so Back and Home use the buttons beside the phone.
+
+**Several phones at once.** Click **New phone** in the header to open the same app on another phone in a new tab, for example to sign in as two roles side by side. Each app you open, and each extra tab while the first is still open, gets its own phone, as many as your computer's memory holds. Reopening a tab you just closed continues that phone.
 
 ## Share it beyond your computer
 
@@ -185,7 +189,7 @@ Uploaded apps and saved accounts stay in `data/` on your computer. Every phone i
 No. Phones use Google's *Google APIs* image, so apps that use Google sign-in, Maps or notifications work, but there is no Play Store.
 
 **How many phones can I run?**
-About 4 GB of memory per Standard phone and 2.5 GB per Light phone, plus CPU: on 6 cores, one busy phone at a time feels best.
+As many as your memory holds: about 4 GB per Standard phone and 3 GB per Light phone, with 2 GB kept free for Windows. On 32 GB that is about 7 Standard phones. A new phone waits only when the next one would not fit. CPU is the other limit: phones busy at the same moment slow each other down (on 6 cores, two at once roughly triples frame times), while phones you are not using are frozen or idle.
 
 **Can I upload an `.aab`?**
 Convert it to an APK or a universal `.apks` with bundletool first. `.apk`, `.apks` and `.xapk` work directly.
@@ -197,7 +201,7 @@ Not yet.
 <summary><b>Troubleshooting</b></summary>
 <br>
 
-- **The app says it is offline.** Phones go online through your computer's internet. Standard phones use mobile data and Light phones use Wi-Fi, and a phone that wakes from a freeze is only handed back once its internet works. If it persists, end the session and open the app again.
+- **The app says it is offline.** Phones go online through your computer's internet. Standard phones use mobile data and Light phones use Wi-Fi, and a phone that wakes from a freeze is only handed back once its internet works. Light phones are never frozen: the emulator's Wi-Fi helper (`netsimd`) drops a frozen phone's Wi-Fi for good. If it persists, end the session and open the app again.
 - **Phones are slow.** Check that virtualization is on, run one phone at a time (`MAX_DEVICES=1`), and close heavy programs. On Windows, run `scripts\defender-exclusions.ps1` once as administrator so Defender stops scanning every file the emulator touches.
 - **The phone screen stays black in another browser.** It is not on `https://` or `localhost`, so the browser will not decode video. Use the tunnel above.
 - **A phone crashed.** The session moves to a fresh phone with the same app on its own, and the crash is written to `data/logs/crashes.log`. On Windows, `scripts\enable-crash-dumps.ps1` (as administrator, once) also records where it crashed.
@@ -214,13 +218,14 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `PORT` | `3000` | Web address port |
-| `MAX_DEVICES` | `2` | Phones that may run at once |
+| `MAX_DEVICES` | `0` | Phones that may run at once. `0` = as many as memory allows |
+| `MEMORY_RESERVE_MB` | `2048` | Memory always left free for Windows and other programs when `MAX_DEVICES` is `0` |
 | `WARM_DEVICES` | `1` | Spare phones kept ready (frozen while they wait, see `FREEZE_SPARE`) |
 | `DEFAULT_PHONE` | `standard` | Kind of phone visitors get unless they choose, and the kind kept as a spare |
 | `SESSION_MINUTES` | `0` | Maximum session length. `0` means no limit |
 | `IDLE_SECONDS` | `120` | Shut a phone down this long after its tab closes |
-| `PAUSE_HIDDEN_SECONDS` | `60` | A phone whose tab is in the background keeps running this long, then is frozen |
-| `MAX_SESSIONS_PER_IP` | `2` | Phones per visitor |
+| `PAUSE_HIDDEN_SECONDS` | `60` | A phone whose tab is in the background keeps running this long, then its video stops and (Standard phones) it is frozen |
+| `MAX_SESSIONS_PER_IP` | `2` | Phones per visitor through a shared address (no limit on the computer it runs on) |
 | `MAX_UPLOAD_MB` | `1024` | Largest upload |
 | `VIDEO_MAX_SIZE` / `VIDEO_MIN_SIZE` | `1024` / `640` | Stream size limits (long edge, px). `720` is smoother on slower machines |
 | `VIDEO_BITRATE` | `8000000` | Video bitrate |
@@ -239,7 +244,7 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 <summary><b>Phone setup and Light phones</b></summary>
 <br>
 
-- `npm start` keeps the server running and restarts it if it stops. Phones keep running across restarts. Stop everything with `Ctrl+C`, then `npm run stop-phones`.
+- `npm run live` runs the server in its own minimized window (on Windows; elsewhere in the background, logging to `data/logs/server.log`), so it keeps going after the terminal closes. `npm start` runs it in the current terminal instead. Both restart the server if it stops, and phones keep running across restarts. `npm run live -- stop` stops everything (or `Ctrl+C` on `npm start`, then `npm run stop-phones`).
 - `npm run setup -- --force` rebuilds the phone snapshot. Phones are 464×1024 (the largest size the video is ever sent at) with the same app layout as a Pixel 7, 3 GB of memory and 3 cores. Options: `--gpu=host|swiftshader`, `--screen=WxH@dpi`, `--ram=MB`, `--cores=N`, `--api=LEVEL`, `--tag=IMAGE`, `--avd=NAME` (build a separate profile while phones are running), `--no-switch`.
 - **Add Light phones** (Google's slim ATD test image): `sdkmanager "system-images;android-35;google_atd;x86_64"`, then `npm run setup -- --tag=google_atd --ram=2048 --avd=handset-light --as=light --no-switch`. Visitors then see the Standard/Light choice in the page header.
 

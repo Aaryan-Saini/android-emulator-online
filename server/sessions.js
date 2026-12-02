@@ -66,11 +66,11 @@ class SessionManager {
     this.pool = pool;
     this.sessions = new Map();
     pool.on('change', () => {
-      const { booting } = pool.stats();
+      const { booting, full } = pool.stats();
       for (const s of this.sessions.values()) {
         if (s.state !== 'queued') continue;
         const p = pool.position(s);
-        const message = p > 0 && p <= booting ? 'Starting a fresh phone' : 'Waiting for a free phone';
+        const message = p > 0 && p <= booting ? 'Starting a fresh phone' : full && s.local ? 'Not enough memory for another phone' : 'Waiting for a free phone';
         if (p !== s.position || message !== s.message) {
           s.position = p;
           s.message = message;
@@ -91,16 +91,35 @@ class SessionManager {
     return [...this.sessions.values()].filter((s) => s.state !== 'ended');
   }
 
-  create(app, ip, phone) {
-    const mine = this.active().filter((s) => s.ip === ip);
-    if (mine.length >= cfg.MAX_SESSIONS_PER_IP) {
-      const err = new Error(`You already have ${mine.length} phone${mine.length > 1 ? 's' : ''} running. End one before starting another.`);
-      err.status = 429;
-      throw err;
+  create(app, ip, phone, { local = false, fresh = false } = {}) {
+    if (local) {
+      // On the PC it runs on there is no limit per person: every phone the computer can hold. Opening an app whose tab
+      // was closed in the last IDLE_SECONDS continues that phone; a second tab while the first is still open, another
+      // app, or the "New phone" button (fresh) gets a phone of its own. Other visitors' sessions are never touched.
+      const kind = cfg.phoneKind(phone);
+      const own = this.active().filter((s) => s.local);
+      const left = own.find((s) => s.seen && !s.client && s.app.id === app.id && s.phone === kind);
+      if (left && !fresh) {
+        log('session', `${left.id.slice(0, 6)} opened again`);
+        return left;
+      }
+      // No phone free and no room for another: their phones whose tabs are closed make room now, instead of after
+      // IDLE_SECONDS.
+      if (!this.pool.canServe(cfg.avdFor(kind))) {
+        for (const s of own) if (s.seen && !s.client) this.end(s, "This phone's tab was closed, and its memory was needed for a new phone.");
+      }
+    } else {
+      const mine = this.active().filter((s) => s.ip === ip);
+      if (mine.length >= cfg.MAX_SESSIONS_PER_IP) {
+        const err = new Error(`You already have ${mine.length} phone${mine.length > 1 ? 's' : ''} running. End one before starting another.`);
+        err.status = 429;
+        throw err;
+      }
     }
     const session = new Session(app, ip, phone);
+    session.local = local;
     this.sessions.set(session.id, session);
-    log('session', `${session.id.slice(0, 6)} created for ${app.package} (${session.phone} phone)`);
+    log('session', `${session.id.slice(0, 6)} created for ${app.package} (${session.phone} phone${local ? ', on this PC' : ''})`);
     this.armIdle(session);
     this.run(session).catch((err) => {
       log('session', `${session.id.slice(0, 6)} failed: ${err.message}`);
@@ -139,6 +158,7 @@ class SessionManager {
       signedInAs: s.signedInAs || null,
       maxSize: s.maxSize || null,
       phone: s.phone,
+      local: !!s.local,
     }));
     try {
       fs.mkdirSync(cfg.DATA, { recursive: true });
@@ -160,7 +180,7 @@ class SessionManager {
       if (!app) continue;
       const device = x.serial ? this.pool.adopted(x.serial) : null;
       const s = new Session(app, x.ip, x.phone);
-      Object.assign(s, { id: x.id, createdAt: x.createdAt, expiresAt: x.expiresAt, maxSize: x.maxSize || undefined });
+      Object.assign(s, { id: x.id, createdAt: x.createdAt, expiresAt: x.expiresAt, maxSize: x.maxSize || undefined, local: !!x.local, seen: true });
       this.sessions.set(s.id, s);
       if (s.expiresAt) s.timers.expire = setTimeout(() => this.end(s, 'Your session reached its time limit.'), Math.max(1000, s.expiresAt - Date.now()));
       this.armIdle(s); // its page reconnects within IDLE_SECONDS, or the phone is freed
@@ -411,6 +431,17 @@ class SessionManager {
     };
   }
 
+  // Stop pressed while signing in: the sign-in stops at its next step (it checks `current()`), and the app stays as it
+  // is so the visitor can carry on by hand.
+  cancelLogin(session) {
+    const login = session.login;
+    if (!login) return;
+    session.loginEpoch = (session.loginEpoch || 0) + 1;
+    session.login = null;
+    log('session', `${session.id.slice(0, 6)} sign-in as "${login.label}" stopped by the visitor`);
+    this.broadcast(session, { type: 'login', state: 'cancelled', id: login.id, label: login.label });
+  }
+
   async loginAs(session, accountId) {
     if (session.state !== 'running' || session.login) return;
     await this.wake(session);
@@ -422,6 +453,10 @@ class SessionManager {
     if (!SAFE_NAME.test(pkg)) return;
     const login = { id: account.id, label: account.name, step: '' };
     session.login = login;
+    // A sign-in that was just stopped may still be finishing its current step: let it, so two never drive the phone.
+    const stopping = session.loginRun;
+    let finished;
+    session.loginRun = new Promise((resolve) => (finished = resolve));
     const previous = session.signedInAs;
     session.signedInAs = null;
     const epoch = session.loginEpoch || 0;
@@ -436,6 +471,7 @@ class SessionManager {
     const t0 = Date.now();
     const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
     try {
+      if (stopping) await stopping;
       await session.stateBusy; // a background save of the previous account may still be running
       if (session.device.root === undefined) session.device.root = await appstate.hasRoot(serial);
       const root = session.device.root;
@@ -535,9 +571,13 @@ class SessionManager {
         cancelled: () => !current(),
       });
       let result = await attempt(io);
+      // Still on the sign-in screen because the phone is offline: the app could not reach its server. Say so (not
+      // "check the saved details"), and don't retry by typing, which cannot help.
+      const offline = !result.ok && current() && /^(Still on the sign-in screen|The app did not move past)/.test(result.message) && !(await this.pool.online(device).catch(() => true));
+      if (offline) result = { ok: false, message: 'The phone has no internet, so the app could not reach its server. Your saved details are not the problem.' };
       // Safety net: if instant filling did not take (and the app did not reject the password itself), sign in again
       // by typing, and use typing for this app from now on.
-      if (!result.ok && io.setText && /^(Still on the sign-in screen|The app did not move past)/.test(result.message) && !/don.?t match|invalid|incorrect|wrong|no account|not recogni|locked|disabled|expired/i.test(result.message)) {
+      if (!offline && !result.ok && current() && io.setText && /^(Still on the sign-in screen|The app did not move past)/.test(result.message) && !/don.?t match|invalid|incorrect|wrong|no account|not recogni|locked|disabled|expired/i.test(result.message)) {
         log('session', `${session.id.slice(0, 6)} instant fill did not work for ${pkg} (${result.message}); signing in by typing`);
         step('Trying again by typing');
         result = await attempt({ ...io, setText: undefined });
@@ -566,6 +606,7 @@ class SessionManager {
       if (session.login === login) session.login = null;
       if (!e.cancelled) report('failed', { message: `Signing in stopped: ${e.message}` });
     } finally {
+      finished();
       if (session.device) shell(serial, 'settings put secure show_ime_with_hard_keyboard 1', { timeout: 10000 }).catch(() => {});
     }
   }
@@ -622,6 +663,7 @@ class SessionManager {
       return;
     }
     session.client = ws;
+    session.seen = true; // a tab has shown it (see create: only such sessions are continued by a new tab)
     clearTimeout(session.timers.idle);
     clearTimeout(session.timers.pause);
     session.hidden = false;
@@ -807,6 +849,9 @@ class SessionManager {
         break;
       case 'login':
         if (typeof m.a === 'string') this.loginAs(session, m.a).catch(() => {});
+        break;
+      case 'login-cancel':
+        this.cancelLogin(session);
         break;
       case 'type':
         if (typeof m.a === 'string' && typeof m.f === 'string') this.typeField(session, m.a, m.f).catch(() => {});

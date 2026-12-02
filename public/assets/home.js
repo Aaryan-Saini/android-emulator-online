@@ -163,8 +163,11 @@
   async function renderPool() {
     try {
       const { pool } = await api('/api/status');
-      const free = Math.max(0, pool.max - pool.busy);
-      $('poolNote').textContent = pool.queued ? `${pool.queued} waiting for a phone` : `${free} of ${pool.max} phones free`;
+      const inUse = `${pool.busy} phone${pool.busy === 1 ? '' : 's'} in use`;
+      $('poolNote').textContent = pool.queued ? `${pool.queued} waiting for a phone`
+        : pool.max ? `${Math.max(0, pool.max - pool.busy)} of ${pool.max} phones free`
+        : pool.busy ? inUse : ''; // no fixed limit: as many as memory allows
+
     } catch {
       $('poolNote').textContent = '';
     }

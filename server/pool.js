@@ -15,6 +15,9 @@ const a11y = require('./a11y');
 const crashinfo = require('./crashinfo');
 
 const REGISTRY = path.join(cfg.DATA, 'devices.json');
+const MB = 1024 * 1024;
+// Android's own connectivity check (a 204, a few bytes): proves DNS and the connection out both work.
+const INTERNET_PROBE = `printf 'GET /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | timeout 2 nc connectivitycheck.gstatic.com 80 2>/dev/null | head -1`;
 // crashes.log: every phone crash with what is known about it.
 const LOGS = path.join(cfg.DATA, 'logs');
 // Windows writes crash dumps here once it is told to (see README, "When a phone crashes").
@@ -60,16 +63,16 @@ class DevicePool extends EventEmitter {
     try {
       saved = JSON.parse(fs.readFileSync(REGISTRY, 'utf8'));
     } catch {}
-    // Also look at slots above MAX_DEVICES: after lowering it, phones still running in those slots are taken over
-    // (their sessions continue), not left running unseen. New phones respect the limit.
-    const slots = Math.max(cfg.MAX_DEVICES, ...saved.map((s) => (Number.isInteger(s.slot) ? s.slot + 1 : 0)));
+    // Look at every slot, not only up to the current limit: after lowering it, phones still running in higher slots
+    // are taken over (their sessions continue), not left running unseen. New phones respect the limit.
+    const slots = Math.max(cfg.MAX_SLOTS, ...saved.map((s) => (Number.isInteger(s.slot) ? s.slot + 1 : 0)));
     for (let slot = 0; slot < slots; slot++) {
       const serial = `emulator-${cfg.BASE_PORT + slot * 2}`;
       const prev = saved.find((s) => s.serial === serial);
       if (cfg.KEEP_PHONES_ON_RESTART && prev && online.has(serial) && (prev.state === 'busy' || prev.state === 'ready')) {
         // A phone from before the restart is still running: take it over.
         const d = new Device(slot);
-        Object.assign(d, { startedAt: prev.startedAt, state: prev.state, pid: prev.pid || null, qemuPid: prev.qemuPid || null, paused: Boolean(prev.paused), avd: prev.avd || 'handset-base', adopted: true });
+        Object.assign(d, { startedAt: prev.startedAt, state: prev.state, pid: prev.pid || null, qemuPid: prev.qemuPid || null, paused: Boolean(prev.paused), trimmed: Boolean(prev.trimmed), avd: prev.avd || 'handset-base', adopted: true });
         this.devices.push(d);
         // A spare from an older emulator profile (e.g. before a graphics switch): replace it with a current one.
         // Phones in use are kept until their session ends.
@@ -87,7 +90,8 @@ class DevicePool extends EventEmitter {
     }
     this.cleanTempFiles();
     this.watch();
-    log('pool', `ready: up to ${cfg.MAX_DEVICES} phones, keeping ${cfg.WARM_DEVICES} warm (avd ${cfg.AVD}, snapshot ${cfg.SNAPSHOT})`);
+    const limit = cfg.MAX_DEVICES ? `up to ${cfg.MAX_DEVICES} phones` : `as many phones as memory allows (${(os.freemem() / 1024 ** 3).toFixed(1)} GB free now; ${cfg.MEMORY_RESERVE_MB} MB kept for Windows)`;
+    log('pool', `ready: ${limit}, keeping ${cfg.WARM_DEVICES} warm (avd ${cfg.AVD}, snapshot ${cfg.SNAPSHOT})`);
     this.maintain();
   }
 
@@ -131,7 +135,7 @@ class DevicePool extends EventEmitter {
   }
 
   save() {
-    const list = this.devices.filter((d) => d.state !== 'stopping').map((d) => ({ slot: d.slot, serial: d.serial, port: d.port, state: d.state, pid: d.pid, qemuPid: d.qemuPid, startedAt: d.startedAt, paused: Boolean(d.paused), avd: d.avd }));
+    const list = this.devices.filter((d) => d.state !== 'stopping').map((d) => ({ slot: d.slot, serial: d.serial, port: d.port, state: d.state, pid: d.pid, qemuPid: d.qemuPid, startedAt: d.startedAt, paused: Boolean(d.paused), trimmed: Boolean(d.trimmed), avd: d.avd }));
     try {
       fs.mkdirSync(cfg.DATA, { recursive: true });
       fs.writeFileSync(REGISTRY, JSON.stringify(list, null, 2));
@@ -163,7 +167,39 @@ class DevicePool extends EventEmitter {
 
   stats() {
     const by = (s) => this.devices.filter((d) => d.state === s).length;
-    return { max: cfg.MAX_DEVICES, ready: by('ready'), busy: by('busy'), booting: by('booting'), queued: this.waiters.length };
+    // max: null when the limit is memory (MAX_DEVICES=0). full: someone is waiting because no other phone fits.
+    return { max: cfg.MAX_DEVICES || null, ready: by('ready'), busy: by('busy'), booting: by('booting'), queued: this.waiters.length, full: Boolean(this.blocked) };
+  }
+
+  // Memory a phone of this profile uses: its RAM plus the emulator itself (measured: a 3 GB phone uses 3.9 GB, a
+  // 2 GB phone 2.5 GB).
+  phoneMemory(avd) {
+    this.memory = this.memory || {};
+    if (!(avd in this.memory)) {
+      let ram = 3072;
+      try {
+        const home = process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
+        const m = /^hw\.ramSize\s*=\s*(\d+)/m.exec(fs.readFileSync(path.join(home, `${avd}.avd`, 'config.ini'), 'utf8'));
+        if (m) ram = Number(m[1]);
+      } catch {}
+      this.memory[avd] = (ram + 900) * MB;
+    }
+    return this.memory[avd];
+  }
+
+  // Can someone wanting this profile get a phone now, without waiting for another phone to end?
+  canServe(avd) {
+    return this.devices.some((d) => d.state === 'ready' && d.avd === avd) || this.roomFor(avd);
+  }
+
+  // May another phone of this profile start now? With MAX_DEVICES=0: if its memory fits and MEMORY_RESERVE_MB stays
+  // free. Phones still booting, and frozen phones whose memory went back to Windows (they take it again when they
+  // wake), count as using theirs already.
+  roomFor(avd) {
+    if (this.devices.length >= cfg.MAX_SLOTS) return false;
+    if (cfg.MAX_DEVICES > 0) return this.devices.length < cfg.MAX_DEVICES;
+    const promised = this.devices.filter((d) => d.state === 'booting' || d.trimmed).reduce((n, d) => n + this.phoneMemory(d.avd), 0);
+    return os.freemem() - promised >= this.phoneMemory(avd) + cfg.MEMORY_RESERVE_MB * MB;
   }
 
   position(session) {
@@ -236,22 +272,32 @@ class DevicePool extends EventEmitter {
         const k = d.state === 'booting' ? needed.indexOf(d.avd) : -1;
         if (k >= 0) needed.splice(k, 1);
       }
+      const wasBlocked = this.blocked;
+      this.blocked = false;
       for (const avd of needed) {
-        if (this.devices.length >= cfg.MAX_DEVICES) {
+        if (!this.roomFor(avd)) {
           // No room: an idle phone of another kind (a spare nobody asked for) makes way. When it is gone,
           // maintain() runs again and starts the one that is needed.
           const idle = this.devices.find((d) => d.state === 'ready' && d.avd !== avd);
           if (idle) {
             log('pool', `${idle.serial} makes room for a ${this.kindOf(avd)} phone`);
             this.destroy(idle);
+          } else {
+            this.blocked = true;
           }
           break;
         }
         this.boot(avd);
       }
+      if (this.blocked) {
+        if (!wasBlocked) log('pool', `no room for another phone (${(os.freemem() / 1024 ** 3).toFixed(1)} GB free); ${this.waiters.length} waiting`);
+        // Memory can free up without any phone changing (another program closes): look again shortly.
+        clearTimeout(this.retryTimer);
+        this.retryTimer = setTimeout(() => this.maintain(), 5000);
+      }
       if (!this.waiters.length) {
         const spares = this.devices.filter((d) => (d.state === 'booting' || d.state === 'ready') && d.avd === cfg.AVD).length;
-        for (let need = cfg.WARM_DEVICES - spares; need > 0 && this.devices.length < cfg.MAX_DEVICES; need--) this.boot(cfg.AVD);
+        for (let need = cfg.WARM_DEVICES - spares; need > 0 && this.roomFor(cfg.AVD); need--) this.boot(cfg.AVD);
       }
     }
     // Idle phones nobody needs (too many spares, or a spare of another kind): shut them down, they only use
@@ -279,9 +325,15 @@ class DevicePool extends EventEmitter {
   async pause(device, { trim = false } = {}) {
     if (!device || device.paused || device.state === 'stopping') return;
     await this.mobileDataOnly(device); // phones from before this setting: Wi-Fi would drop after the wake-up
+    // Phones that are online only through Wi-Fi (Light phones) are never frozen. Their Wi-Fi is run by a separate
+    // program, netsimd, which shuts down while the phone is frozen; the copy started at wake-up re-attaches only the
+    // phone's Bluetooth, so the Wi-Fi network is gone until the phone restarts (seen 2026-11-28: "No scan results",
+    // netsim stats with Bluetooth only). Their video still stops while nobody watches.
+    if (device.keepWifi) return;
     const r = await adb(device.serial, ['emu', 'avd', 'pause'], { timeout: 10000 }).catch(() => null);
     if (!r || !/OK/.test(r.stdout)) return;
     device.paused = true;
+    device.trimmed = trim; // its memory goes back to Windows, and is taken again on wake (see roomFor)
     // A paused emulator still spins one thread (~80% of a core); suspending the process stops it (measured 0%).
     await this.winProcess(device, trim ? ['suspend', 'trim'] : ['suspend']);
     log('pool', `${device.serial} paused${trim ? ' and memory released' : ''}`);
@@ -296,6 +348,7 @@ class DevicePool extends EventEmitter {
     await this.winProcess(device, ['resume']);
     await adb(device.serial, ['emu', 'avd', 'resume'], { timeout: 10000 }).catch(() => {});
     device.paused = false;
+    device.trimmed = false;
     for (let i = 0; i < 30; i++) {
       if ((await shell(device.serial, 'echo ok', { timeout: 3000 }).catch(() => '')).includes('ok')) break;
       await sleep(150);
@@ -334,15 +387,26 @@ class DevicePool extends EventEmitter {
 
   // The phone fetches Android's own connectivity check page (a 204, a few bytes): that proves DNS and the
   // connection out both work. Usually answers on the first try (~0.3 s). Gives up after ~5 s.
-  async waitForInternet(device, budgetMs = 5000) {
+  // `kickAfterMs`: how long to let the connection come up on its own before reconnecting it (a fresh boot's Wi-Fi
+  // needs ~5 s, and switching it off and on in the middle only starts that over).
+  // One look: can the phone reach the internet right now?
+  async online(device) {
+    return / 204\b/.test(await shell(device.serial, INTERNET_PROBE, { timeout: 4000 }).catch(() => ''));
+  }
+
+  async waitForInternet(device, budgetMs = 5000, { kickAfterMs = 0 } = {}) {
     if (device.keepWifi) budgetMs = Math.max(budgetMs, 12000); // Wi-Fi takes ~5 s to connect
     const t0 = Date.now();
-    const probe = `printf 'GET /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | timeout 2 nc connectivitycheck.gstatic.com 80 2>/dev/null | head -1`;
+    const probe = INTERNET_PROBE;
+    let kicked = false;
     for (let i = 0; Date.now() - t0 < budgetMs; i++) {
       const out = await shell(device.serial, probe, { timeout: 4000 }).catch(() => '');
       if (/ 204\b/.test(out)) return i ? `, internet back after ${((Date.now() - t0) / 1000).toFixed(1)}s` : '';
       // Still offline: reconnect. A phone that lives on Wi-Fi gets its Wi-Fi switched off and on again.
-      if (i === 1) await shell(device.serial, device.keepWifi ? 'svc wifi disable; sleep 1; svc wifi enable' : cfg.PHONE_WIFI ? 'svc wifi enable; svc data enable' : 'svc data enable', { timeout: 8000 }).catch(() => {});
+      if (!kicked && i >= 1 && Date.now() - t0 >= kickAfterMs) {
+        kicked = true;
+        await shell(device.serial, device.keepWifi ? 'svc wifi disable; sleep 1; svc wifi enable' : cfg.PHONE_WIFI ? 'svc wifi enable; svc data enable' : 'svc data enable', { timeout: 8000 }).catch(() => {});
+      }
       await sleep(400);
     }
     return ', but its internet is not working yet (is this PC online?)';
@@ -438,6 +502,12 @@ class DevicePool extends EventEmitter {
       '-no-snapshot-save',
       '-no-audio',
       '-no-boot-anim',
+      // Every phone starts from the same snapshot, so they all have the Wi-Fi address 02:15:de:00:00:00 (Android
+      // made it from vendor.net.wifi_mac_prefix when the snapshot was saved; -wifi-mac-address does not change it).
+      // On the emulator's shared Wi-Fi (netsimd, one for all phones) two such phones knock each other off every few
+      // seconds, and a Light phone, online only through Wi-Fi, never gets online (seen 2026-12-02). So Light phones
+      // get Wi-Fi from their own emulator instead: a private network each, where the shared address does not matter.
+      ...(this.kindOf(avd) === 'light' ? ['-feature', '-WiFiPacketStream'] : []),
       ...cfg.emulatorDisplayArgs(),
     ];
     log('pool', `booting ${device.serial} (${this.kindOf(device.avd)})`);
@@ -485,6 +555,15 @@ class DevicePool extends EventEmitter {
     await this.mobileDataOnly(device);
     await this.addTestMedia(device).catch(() => {});
     await this.stripExtras(device);
+    // A phone online through Wi-Fi (Light phones) connects a few seconds after boot. It is often handed over the moment
+    // it is ready, so wait: an app opened before that fails its first requests (seen 2026-11-28: the app's start-up
+    // settings and fonts failed with "Failed host lookup").
+    if (device.keepWifi && device.state === 'booting') {
+      const t0 = Date.now();
+      const net = await this.waitForInternet(device, 20000, { kickAfterMs: 10000 });
+      const secs = ((Date.now() - t0) / 1000).toFixed(1);
+      log('pool', `${device.serial} Wi-Fi ${/not working/.test(net) ? `still not working after ${secs}s; handing it over anyway` : `online in ${secs}s`}`);
+    }
     if (device.state !== 'booting') return;
     device.qemuPid = await this.findQemu(device);
     if (device.state !== 'booting') return;

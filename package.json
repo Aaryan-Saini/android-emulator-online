@@ -9,6 +9,8 @@
   "scripts": {
     "setup": "node scripts/setup.js",
     "start": "node scripts/run.js",
+    "live": "node scripts/live.js",
+    "shortcut": "node scripts/shortcut.js",
     "server": "node server/index.js",
     "stop-phones": "node scripts/stop-phones.js"
   },

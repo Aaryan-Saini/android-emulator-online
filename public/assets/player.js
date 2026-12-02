@@ -306,9 +306,25 @@
     $('ovSub').textContent = sub || '';
     $('ovSub').hidden = !sub;
     $('ovIcon').replaceChildren(showIcon && app ? icon(app, 64) : '');
-    $('ovActions').replaceChildren(...actions);
+    // Leave buttons alone when they are the same ones: the sign-in box redraws 5 times a second for its timer, and a
+    // button replaced between press and release never gets the click.
+    const box = $('ovActions');
+    if (actions.length !== box.children.length || actions.some((a, i) => box.children[i] !== a)) box.replaceChildren(...actions);
   }
   const hideOverlay = () => $('overlay').classList.add('gone');
+
+  // One button for the whole session (see overlay(): it must not be rebuilt while the sign-in timer ticks).
+  const stopLoginBtn = el('button', {
+    class: 'btn btn-ghost',
+    type: 'button',
+    onclick: () => {
+      send({ t: 'login-cancel' });
+      login = null;
+      render();
+      renderAccounts();
+      toast('Sign-in stopped. The app is as it was left, so you can carry on by hand.');
+    },
+  }, 'Stop');
 
   let status = {};
   function render() {
@@ -320,9 +336,12 @@
       case 'reconnecting':
         return overlay('Reconnecting', 'The connection dropped. Your phone is still running.');
       case 'queued':
+        // "In line" only when someone else is really ahead (position 1 = first in the queue, 0 = not waiting yet).
         return overlay(
-          status.message || 'Waiting for a free phone',
-          status.message === 'Starting a fresh phone' ? 'This takes about fifteen seconds.' : status.position > 1 ? `You are number ${status.position} in line.` : 'You are next in line.',
+          status.message || (status.position > 0 ? 'Waiting for a free phone' : 'Getting your phone ready'),
+          status.message === 'Starting a fresh phone' ? 'This takes about fifteen seconds.'
+            : status.message === 'Not enough memory for another phone' ? 'End a phone you are not using, or close another program. This one starts by itself as soon as it fits.'
+            : status.position > 1 ? `You are number ${status.position} in line.` : status.position === 1 ? 'You are next in line.' : '',
         );
       case 'installing':
         return overlay(status.message || 'Installing', 'Large apps can take a little while.');
@@ -332,7 +351,7 @@
         if (!video.gotFrame) return overlay(app ? `Opening ${app.name}` : 'Opening', '');
         if (login && login.state === 'working') {
           const s = ((Date.now() - (login.startedAt || Date.now())) / 1000).toFixed(1);
-          return overlay(`Signing in as ${login.label}`, `${login.step || 'Starting'} · ${s} s`, { watch: true });
+          return overlay(`Signing in as ${login.label}`, `${login.step || 'Starting'} · ${s} s`, { watch: true, actions: [stopLoginBtn] });
         }
         if (login && login.state === 'failed') {
           return overlay(`Couldn’t sign in as ${login.label}`, login.message, {
@@ -392,6 +411,15 @@
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
   }
 
+  // Opened by "New phone": always a phone of its own, never the one this tab's opener had. The flag is removed from
+  // the address right away, so reloading this tab keeps its phone instead of starting yet another.
+  const wantsNewPhone = new URLSearchParams(location.search).get('new') === '1';
+  let freshPhone = wantsNewPhone; // also set by "Start a new session" and by switching the kind of phone
+  if (wantsNewPhone) {
+    sessionStorage.removeItem(storeKey); // a tab opened from this one may carry a copy of its storage
+    history.replaceState(null, '', location.pathname);
+  }
+
   async function ensureSession() {
     const saved = sessionStorage.getItem(storeKey);
     if (saved) {
@@ -402,7 +430,11 @@
       sessionStorage.removeItem(storeKey);
     }
     const kind = localStorage.getItem(PHONE_KEY);
-    const { session } = await api(`/api/apps/${appId}/sessions${kind ? `?phone=${encodeURIComponent(kind)}` : ''}`, { method: 'POST' });
+    const query = new URLSearchParams();
+    if (kind) query.set('phone', kind);
+    if (freshPhone) query.set('new', '1');
+    const qs = query.toString();
+    const { session } = await api(`/api/apps/${appId}/sessions${qs ? `?${qs}` : ''}`, { method: 'POST' });
     sessionStorage.setItem(storeKey, session.id);
     return session.id;
   }
@@ -464,6 +496,7 @@
 
   async function startNew() {
     sessionStorage.removeItem(storeKey);
+    freshPhone = true;
     if (ws) {
       ws.onclose = null;
       ws.close();
@@ -526,7 +559,9 @@
         toast(msg.text, 6000);
         renderAccounts();
       } else if (msg.type === 'login') {
-        if (msg.state === 'done') {
+        if (msg.state === 'cancelled') {
+          login = null; // stopped (here, or in another tab showing this phone)
+        } else if (msg.state === 'done') {
           login = null;
           currentAccount = msg.id;
           const took = msg.seconds ? ` in ${msg.seconds.toFixed(1)} s` : '';
@@ -826,6 +861,9 @@
   $('fullBtn').addEventListener('click', () => {
     if (document.fullscreenElement) document.exitFullscreen();
     else stage.requestFullscreen().catch(() => toast('Full screen is not available here'));
+  });
+  $('newPhoneBtn').addEventListener('click', () => {
+    window.open(`${location.pathname}?new=1`, '_blank', 'noopener');
   });
   $('shareBtn').addEventListener('click', async () => {
     const ok = await copy(`${location.origin}/app/${appId}`);

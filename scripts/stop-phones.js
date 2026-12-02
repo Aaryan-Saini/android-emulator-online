@@ -7,7 +7,7 @@ const { adb } = require('../server/adb');
 
 (async () => {
   let n = 0;
-  for (let slot = 0; slot < Math.max(cfg.MAX_DEVICES, 8); slot++) {
+  for (let slot = 0; slot < cfg.MAX_SLOTS; slot++) {
     const serial = `emulator-${cfg.BASE_PORT + slot * 2}`;
     const r = await adb(serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => null);
     if (r) {

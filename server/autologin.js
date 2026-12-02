@@ -243,6 +243,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
   };
   // Fill a field: instantly through the accessibility helper (like a password manager), else type into it.
   const fill = async (field, value, from, password) => {
+    check(); // stopped: don't type another field
     if (io.setText && (await io.setText(field, value).then(() => true, () => false))) return;
     // Focus it through the helper when possible (found by its order, so a sliding keyboard can't make us miss),
     // otherwise close the keyboard and tap where the screen read says it is.
@@ -267,6 +268,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     if (cancelled()) throw Object.assign(new Error('Sign-in was cancelled.'), { cancelled: true });
   };
 
+  check(); // stopped before it began (e.g. before the retry by typing): leave the app alone
   onStep('Signing out and opening the app');
   await prepare();
   check();

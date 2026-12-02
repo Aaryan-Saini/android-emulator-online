@@ -104,8 +104,12 @@ module.exports = {
   emulatorMode,
   emulatorDisplayArgs,
 
-  // How many phones may run at once, and how many to keep booted and waiting for the next visitor.
-  MAX_DEVICES: num('MAX_DEVICES', 2),
+  // How many phones may run at once. 0 = as many as this computer's memory allows: another phone starts only if its
+  // memory fits while MEMORY_RESERVE_MB stays free for Windows and other programs.
+  MAX_DEVICES: num('MAX_DEVICES', 0),
+  MEMORY_RESERVE_MB: num('MEMORY_RESERVE_MB', 2048),
+  // The emulator only accepts even console ports up to 5682, which caps the number of phone slots.
+  MAX_SLOTS: Math.max(1, Math.floor((5682 - num('EMULATOR_BASE_PORT', 5620)) / 2) + 1),
   // Spare phones kept ready for the next visitor. With FREEZE_SPARE they are paused and their memory handed back
   // to Windows while they wait (measured: ~0% CPU, ~0 MB RAM in use), and wake in ~1.5 s when someone arrives.
   WARM_DEVICES: num('WARM_DEVICES', 1),

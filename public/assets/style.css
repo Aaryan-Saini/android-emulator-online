@@ -549,7 +549,7 @@ body.player { height: 100vh; height: 100dvh; overflow: hidden; display: flex; fl
 /* phones and small screens: the stream fills the viewport */
 @media (max-width: 700px), (pointer: coarse) and (max-height: 900px) and (max-width: 1024px) {
   .player .bar { height: 52px; padding: 0 12px; gap: 10px; }
-  .player .wordmark span, .player .divider, #shareBtn, .kind { display: none !important; }
+  .player .wordmark span, .player .divider, #shareBtn, #newPhoneBtn, .kind { display: none !important; }
   .app-id .icon { --s: 28px; }
   .bar-actions .btn { height: 34px; padding: 0 12px; }
   .stage { padding: 0; gap: 0; justify-content: flex-start; }
