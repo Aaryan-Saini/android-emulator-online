@@ -105,7 +105,7 @@ You need Node.js 18+, the Android SDK and hardware virtualization. [Full require
 git clone https://github.com/Aaryan-Saini/android-emulator-online.git
 cd android-emulator-online
 npm install
-npm run setup     # once, 5–10 minutes: builds the clean phone and puts a shortcut on your desktop
+npm run setup     # once, 15–25 minutes: builds the Standard and Light phones and puts a shortcut on your desktop
 npm run live      # starts it in its own window and opens http://localhost:3000
 ```
 
@@ -126,7 +126,7 @@ Each person who clones this runs their own copy. Uploaded apps, saved accounts a
 | --- | --- | --- |
 | CPU | 4 cores with virtualization (Intel VT-x or AMD-V) | 6 cores or more |
 | Memory | 8 GB, for one Light phone (estimated) | 16 GB or more |
-| Disk | 15 GB free | An SSD |
+| Disk | 20 GB free (both kinds of phone) | An SSD |
 | System | Windows 10/11, Linux with KVM, or macOS | |
 | Browser | A current Chrome, Edge, Firefox or Safari | Chrome or Edge |
 
@@ -293,8 +293,8 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 <br>
 
 - `npm run live` runs the server in its own minimized window (on Windows; elsewhere in the background, logging to `data/logs/server.log`), so it keeps going after the terminal closes. `npm start` runs it in the current terminal instead. Both restart the server if it stops, and phones keep running across restarts. `npm run live -- stop` stops everything (or `Ctrl+C` on `npm start`, then `npm run stop-phones`).
-- `npm run setup -- --force` rebuilds the phone snapshot. Phones are 464×1024 (the largest size the video is ever sent at) with the same app layout as a Pixel 7, 3 GB of memory and 3 cores. Options: `--gpu=host|swiftshader`, `--screen=WxH@dpi`, `--ram=MB`, `--cores=N`, `--api=LEVEL`, `--tag=IMAGE`, `--avd=NAME` (build a separate profile while phones are running), `--no-switch`.
-- **Add Light phones** (Google's slim ATD test image): `sdkmanager "system-images;android-35;google_atd;x86_64"`, then `npm run setup -- --tag=google_atd --ram=2048 --avd=handset-light --as=light --no-switch`. The Phone menu then offers Standard and Light.
+- `npm run setup -- --force` rebuilds the phone snapshot. Phones are 464×1024 (the largest size the video is ever sent at) with the same app layout as a Pixel 7, 3 GB of memory and 3 cores, drawn in software. Options: `--gpu=host` (use your graphics card instead: can be faster, but less tested), `--screen=WxH@dpi`, `--ram=MB`, `--cores=N`, `--api=LEVEL`, `--tag=IMAGE`, `--avd=NAME` (build a separate profile while phones are running), `--no-switch`, `--no-light`, `--no-shortcut`.
+- **Light phones** (Google's slim ATD test image) are built by `npm run setup` right after the Standard phone, downloading the image with `sdkmanager` if it is missing, so the Phone menu offers Standard and Light. `npm run setup -- --no-light` skips it; running `npm run setup` again later adds it.
 
 </details>
 

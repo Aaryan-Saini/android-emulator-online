@@ -301,6 +301,11 @@ class SessionManager {
   async useAngle(session) {
     const { app, device } = session;
     if (!cfg.GUEST_ANGLE || !device || !SAFE_NAME.test(app.package)) return;
+    // ANGLE here draws through Vulkan. Phones on the computer's graphics card run with Vulkan switched off
+    // (-feature -Vulkan) and draw fine with the card's own OpenGL ES: forcing ANGLE there makes every app close as
+    // soon as it opens.
+    const mode = cfg.emulatorMode;
+    if (mode.gpu === 'host' || String(mode.features || '').split(',').some((f) => f.trim() === '-Vulkan')) return;
     await shell(device.serial, `settings put global angle_gl_driver_selection_pkgs '${app.package}'; settings put global angle_gl_driver_selection_values angle`, { timeout: 10000 }).catch(() => {});
   }
 

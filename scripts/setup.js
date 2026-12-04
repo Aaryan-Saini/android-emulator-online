@@ -1,11 +1,12 @@
 // One-time setup: creates the emulator profile Android Emulator Online uses and saves the clean snapshot every session boots from.
-// It tries the fastest graphics mode first (the computer's GPU) and falls back to software rendering.
+// Phones draw in software (no graphics card needed); --gpu=host tries the computer's graphics card instead.
 //   npm run setup                        create if missing
 //   npm run setup -- --force             rebuild from scratch
 //   npm run setup -- --force --gpu=host  force a graphics mode (host | swiftshader | swangle)
 //   --avd=<name>                         build into a separate profile (switch while phones are running)
 //   --screen=464x1024@180                screen size and density
 //   --no-shortcut                        do not put a shortcut on the desktop (made when setup finishes)
+//   --no-light                           do not add the Light phone (built after the Standard one when possible)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -47,6 +48,56 @@ const IMAGE_TAG = (args.find((a) => a.startsWith('--tag=')) || '').slice(6);
 const AS_KIND = ((args.find((a) => a.startsWith('--as=')) || '').slice(5).match(/^[a-z][\w-]{0,20}$/) || [])[0] || '';
 // --no-switch: build only; keep the default phone as it is.
 const noSwitch = args.includes('--no-switch');
+// The Light phone (Google's slim ATD test image, about 2.5 GB instead of 4 GB per phone) is built after the Standard
+// one, so the Phone menu offers both, as on a full setup. Its image is downloaded with sdkmanager if missing. Never
+// fails the setup: without it, the Standard phone works as before.
+const LIGHT_AVD = 'handset-light';
+function findSdkManager() {
+  const name = process.platform === 'win32' ? 'sdkmanager.bat' : 'sdkmanager';
+  const tools = path.join(cfg.SDK || '', 'cmdline-tools');
+  const dirs = fs.existsSync(tools) ? ['latest', ...fs.readdirSync(tools).filter((d) => d !== 'latest')] : [];
+  const found = [...dirs.map((d) => path.join(tools, d, 'bin', name)), path.join(cfg.SDK || '', 'tools', 'bin', name)].find((p) => fs.existsSync(p));
+  return found || null;
+}
+function sdkInstall(tool, pkg) {
+  return new Promise((resolve) => {
+    const p = tool.toLowerCase().endsWith('.bat')
+      ? spawn('cmd.exe', ['/d', '/s', '/c', `""${tool}" --sdk_root="${cfg.SDK}" "${pkg}""`], { stdio: ['pipe', 'inherit', 'inherit'], windowsVerbatimArguments: true })
+      : spawn(tool, [`--sdk_root=${cfg.SDK}`, pkg], { stdio: ['pipe', 'inherit', 'inherit'] });
+    const yes = setInterval(() => {
+      try {
+        p.stdin.write('y' + String.fromCharCode(10)); // accept the SDK licence if it asks
+      } catch {}
+    }, 1000);
+    p.on('exit', (code) => (clearInterval(yes), resolve(code === 0)));
+    p.on('error', () => (clearInterval(yes), resolve(false)));
+  });
+}
+async function addLightPhone() {
+  if (args.includes('--no-light') || noSwitch || AS_KIND || process.env.CI) return;
+  let current = {};
+  try {
+    current = JSON.parse(fs.readFileSync(cfg.EMULATOR_FILE, 'utf8'));
+  } catch {}
+  if (current.phones && current.phones.light) return; // already there
+  const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
+  const pkg = `system-images;android-35;google_atd;${abi}`;
+  const how = `To add it later: sdkmanager "${pkg}", then npm run setup`;
+  if (!fs.existsSync(path.join(cfg.SDK, 'system-images', 'android-35', 'google_atd', abi))) {
+    const tool = findSdkManager();
+    if (!tool) return console.log(`\nLight phone skipped: its Android image is not installed and sdkmanager was not found. ${how}`);
+    console.log("\nDownloading the Light phone's Android image (about 1 GB, once)...");
+    if (!(await sdkInstall(tool, pkg))) return console.log(`Light phone skipped: the download did not finish. ${how}`);
+  }
+  console.log('\nBuilding the Light phone (less memory, opens apps faster)...');
+  const code = await new Promise((resolve) => {
+    const p = spawn(process.execPath, [__filename, '--tag=google_atd', '--ram=2048', `--avd=${LIGHT_AVD}`, '--as=light', '--no-switch', '--no-shortcut', '--no-light'], { stdio: 'inherit' });
+    p.on('exit', resolve);
+    p.on('error', () => resolve(1));
+  });
+  console.log(code === 0 ? 'The Phone menu now offers a Standard and a Light phone.' : 'The Light phone could not be built (details above); the Standard phone works as before.');
+}
+
 // When setup finishes, a desktop shortcut that starts it (scripts/shortcut.js), unless --no-shortcut or on a CI machine.
 function addShortcut() {
   if (args.includes('--no-shortcut') || process.env.CI) return;
@@ -190,6 +241,21 @@ async function kill(result) {
   }
 }
 
+// Lists this profile as a kind of phone (data/emulator.json "phones"), keeping the default phone listed as "standard".
+// For a profile built earlier but never listed (for example when that setup was interrupted).
+function registerKind() {
+  let current = {};
+  try {
+    current = JSON.parse(fs.readFileSync(cfg.EMULATOR_FILE, 'utf8'));
+  } catch {}
+  const phones = { ...(current.phones || {}) };
+  if (AS_KIND !== 'standard' && !phones.standard && current.avd) phones.standard = current.avd;
+  phones[AS_KIND] = AVD;
+  fs.mkdirSync(path.dirname(cfg.EMULATOR_FILE), { recursive: true });
+  fs.writeFileSync(cfg.EMULATOR_FILE, JSON.stringify({ ...current, phones }, null, 2));
+  console.log(`Listed "${AVD}" as the "${AS_KIND}" phone.`);
+}
+
 async function main() {
   console.log(`Android SDK: ${cfg.SDK}`);
   for (const [name, p] of [['adb', cfg.ADB], ['emulator', cfg.EMULATOR], ['aapt2', cfg.AAPT2], ['scrcpy-server', cfg.SCRCPY_SERVER]]) {
@@ -201,14 +267,20 @@ async function main() {
   const hasSnapshot = fs.existsSync(path.join(avdDir, 'snapshots', cfg.SNAPSHOT));
   if (hasSnapshot && fs.existsSync(cfg.EMULATOR_FILE) && !force) {
     console.log(`Emulator profile "${AVD}" with snapshot "${cfg.SNAPSHOT}" already exists. Use --force to rebuild it.`);
-    if (!noSwitch) addShortcut();
+    if (AS_KIND) registerKind(); // built earlier but not listed yet
+    else if (!noSwitch) {
+      await addLightPhone();
+      addShortcut();
+    }
     return;
   }
   const img = imageFromConfig() || pickSystemImage();
   if (!img) throw new Error('No suitable system image found (API 30+, Google APIs). Install one, e.g.:\n  sdkmanager "system-images;android-35;google_apis;x86_64"');
   console.log(`System image: ${img.api}/${img.tag}/${img.abi}`);
 
-  const order = gpuArg ? [gpuArg] : ['host', 'swiftshader'];
+  // Software graphics unless asked: the mode every measurement and fix here was made with, and it needs no graphics
+  // card. --gpu=host tries the computer's graphics card (faster on some PCs, but untested here).
+  const order = gpuArg ? [gpuArg] : ['swiftshader'];
   let chosen = null;
   let result = null;
   for (const name of order) {
@@ -251,7 +323,11 @@ async function main() {
     current = JSON.parse(fs.readFileSync(cfg.EMULATOR_FILE, 'utf8'));
   } catch {}
   const phones = { ...(current.phones || {}) };
-  if (AS_KIND) phones[AS_KIND] = AVD;
+  if (AS_KIND) {
+    // The first extra kind: keep the default phone in the list as "standard" (or it would be the only one left).
+    if (AS_KIND !== 'standard' && !phones.standard && current.avd) phones.standard = current.avd;
+    phones[AS_KIND] = AVD;
+  }
   else if (!noSwitch && Object.keys(phones).length) phones.standard = AVD;
   const next = noSwitch ? { ...current } : { ...current, avd: AVD, gpu: chosen.gpu, window: chosen.window, features: chosen.features, lcd: chosen.lcd };
   if (Object.keys(phones).length) next.phones = phones;
@@ -259,6 +335,7 @@ async function main() {
   fs.writeFileSync(cfg.EMULATOR_FILE, JSON.stringify(next, null, 2));
   if (noSwitch) return console.log(`Built profile "${AVD}" (${summary})${AS_KIND ? ` as the "${AS_KIND}" phone` : ''}. The default phone is unchanged.`);
   console.log(`Done (${summary}).`);
+  await addLightPhone();
   addShortcut();
   console.log('Start it any time with the desktop shortcut, or: npm run live');
 }
