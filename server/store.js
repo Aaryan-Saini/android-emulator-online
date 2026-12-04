@@ -30,6 +30,23 @@ function save(meta) {
   writeFileSafe(path.join(dirOf(meta.id), 'meta.json'), JSON.stringify(meta, null, 2));
 }
 
+function listLocal(limit = 200) {
+  let entries = [];
+  try {
+    entries = fs.readdirSync(APPS_DIR, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+  const metas = [];
+  for (const ent of entries) {
+    if (!ent.isDirectory() || !validId(ent.name)) continue;
+    const m = get(ent.name);
+    if (m) metas.push(m);
+  }
+  metas.sort((a, b) => Math.max(b.shotAt || 0, b.createdAt || 0) - Math.max(a.shotAt || 0, a.createdAt || 0));
+  return metas.slice(0, limit).map(publicView);
+}
+
 function publicView(meta) {
   if (!meta) return null;
   const { ownerHash, files, accounts: _accounts, loginTexts: _loginTexts, fillMode: _fillMode, ...rest } = meta;
@@ -283,4 +300,4 @@ function saveScreenshot(id, png) {
 
 const installFiles = (meta) => meta.files.map((f) => path.join(dirOf(meta.id), f));
 
-module.exports = { get, publicView, createFromUpload, remove, filePath, saveScreenshot, installFiles, validId, ownerAccounts, setAccounts, account, stateFile, rememberLoginTexts, rememberFillMode };
+module.exports = { get, listLocal, publicView, createFromUpload, remove, filePath, saveScreenshot, installFiles, validId, ownerAccounts, setAccounts, account, stateFile, rememberLoginTexts, rememberFillMode };

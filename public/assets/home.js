@@ -66,14 +66,23 @@
     showError(msg);
   }
 
-  // Back from the phone page: the browser may restore this page exactly as it was left ("Opening a phone for
-  // you…", upload locked). Start it fresh instead.
+  // Back from the phone page (even from bfcache): reset any locked upload state and refresh the recent apps list.
   addEventListener('pageshow', (e) => {
-    if (!e.persisted || !busy) return;
-    busy = false;
-    drop.classList.remove('busy');
-    resetDrop();
-    showError('');
+    if (!e.persisted) return;
+    if (busy) {
+      busy = false;
+      drop.classList.remove('busy');
+      resetDrop();
+      showError('');
+    }
+    renderLibrary();
+    renderPool();
+  });
+  addEventListener('storage', (e) => {
+    if (e.key === 'handset.apps' || e.key === 'handset.dismissed' || e.key === null) renderLibrary();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) renderLibrary();
   });
 
   fileInput.addEventListener('change', () => {
@@ -111,9 +120,16 @@
   });
 
   // ---------- library ----------
+  let libSeq = 0;
   async function renderLibrary() {
+    const seq = ++libSeq;
     const apps = await Handset.loadLibrary(); // most recently opened first
-    if (!apps.length) return Handset.tint(null); // no apps yet: the palette's own colours
+    if (seq !== libSeq) return;
+    if (!apps.length) {
+      $('apps').replaceChildren();
+      $('library').hidden = true;
+      return Handset.tint(null); // no apps yet: the palette's own colours
+    }
     Handset.renderLibrary(apps, $('apps'), $('library'));
 
     const withShot = apps.find((a) => a.screenshot);

@@ -73,6 +73,7 @@ addEventListener('pagereveal', (e) => {
 
 const Handset = (() => {
   const LIB_KEY = 'handset.apps';
+  const DISMISSED_KEY = 'handset.dismissed';
 
   const library = {
     all() {
@@ -82,7 +83,29 @@ const Handset = (() => {
         return [];
       }
     },
+    dismissed() {
+      try {
+        return new Set(JSON.parse(localStorage.getItem(DISMISSED_KEY)) || []);
+      } catch {
+        return new Set();
+      }
+    },
+    dismiss(id) {
+      const set = library.dismissed();
+      set.add(id);
+      try {
+        localStorage.setItem(DISMISSED_KEY, JSON.stringify([...set].slice(-200)));
+      } catch {}
+    },
+    undismiss(id) {
+      const set = library.dismissed();
+      if (!set.delete(id)) return;
+      try {
+        localStorage.setItem(DISMISSED_KEY, JSON.stringify([...set]));
+      } catch {}
+    },
     add(id, ownerKey) {
+      library.undismiss(id);
       const list = library.all().filter((a) => a.id !== id);
       list.unshift({ id, ownerKey, addedAt: Date.now() });
       try {
@@ -92,6 +115,7 @@ const Handset = (() => {
     // Opened an app: it moves to the top of "Your apps" (added if it came from someone's link), keeping its owner
     // key if this browser uploaded it. So the list is a history, most recent first.
     touch(id) {
+      library.undismiss(id);
       const all = library.all();
       const entry = all.find((a) => a.id === id) || { id, ownerKey: null, addedAt: Date.now() };
       const list = [{ ...entry, openedAt: Date.now() }, ...all.filter((a) => a.id !== id)];
@@ -99,7 +123,8 @@ const Handset = (() => {
         localStorage.setItem(LIB_KEY, JSON.stringify(list.slice(0, 200)));
       } catch {}
     },
-    remove(id) {
+    remove(id, { forever = false } = {}) {
+      if (forever) library.dismiss(id);
       try {
         localStorage.setItem(LIB_KEY, JSON.stringify(library.all().filter((a) => a.id !== id)));
       } catch {}
@@ -211,20 +236,34 @@ const Handset = (() => {
   }
 
   // ---------- "Your apps": this browser's apps, most recently opened first ----------
-  // Shown on the home page and below the phone on the phone page. Apps that no longer exist drop out of the list.
+  // Shown on the home page and below the phone on the phone page. On localhost, any uploaded apps already on this
+  // PC are also included even on a fresh browser opening. Retries brief connection blips during startup/restarts.
   async function loadLibrary() {
     const saved = library.all();
-    if (!saved.length) return [];
-    let apps = [];
-    try {
-      ({ apps } = await api(`/api/apps?ids=${saved.map((a) => encodeURIComponent(a.id)).join(',')}`));
-    } catch {
-      return [];
+    const ids = saved.map((a) => encodeURIComponent(a.id)).join(',');
+    const delays = [250, 500, 800, 1200, 1500];
+    let body = null;
+    for (let i = 0; ; i++) {
+      try {
+        body = await api(`/api/apps?local=1${ids ? `&ids=${ids}` : ''}`);
+        break;
+      } catch (err) {
+        if (err && err.status) return [];
+        if (i >= delays.length) return [];
+        await new Promise((r) => setTimeout(r, delays[i]));
+      }
     }
+    const apps = body.apps || [];
     const found = new Set(apps.map((a) => a.id));
     for (const s of saved) if (!found.has(s.id)) library.remove(s.id);
+    const hidden = library.dismissed();
+    const visible = apps.filter((a) => !hidden.has(a.id));
     const order = new Map(saved.map((s, i) => [s.id, i]));
-    return apps.sort((a, b) => order.get(a.id) - order.get(b.id));
+    return visible.sort((a, b) => {
+      const ia = order.has(a.id) ? order.get(a.id) : 1e9;
+      const ib = order.has(b.id) ? order.get(b.id) : 1e9;
+      return ia - ib;
+    });
   }
 
   // One row per app: Open, Copy link, and Delete (apps uploaded in this browser) or Remove (from this list only:
@@ -237,8 +276,8 @@ const Handset = (() => {
         const owned = Boolean(library.ownerKey(app.id));
         // Facts in their own columns (hidden on narrow screens), not one long joined string.
         const facts = [app.versionName && `Version ${app.versionName}`, bytes(app.size), ago(app.createdAt)].filter(Boolean);
-        const drop = () => {
-          library.remove(app.id);
+        const drop = (forever = false) => {
+          library.remove(app.id, { forever });
           list.querySelector(`[data-app="${CSS.escape(app.id)}"]`)?.remove();
           if (!list.children.length) section.hidden = true;
         };
@@ -269,7 +308,7 @@ const Handset = (() => {
                   drop();
                 },
               }, 'Delete')
-              : el('button', { class: 'btn btn-quiet', type: 'button', title: 'Take it off this list (the app stays available to its link)', onclick: drop }, 'Remove'),
+              : el('button', { class: 'btn btn-quiet', type: 'button', title: 'Take it off this list (the app stays available to its link)', onclick: () => drop(true) }, 'Remove'),
             here ? el('span', { class: 'app-here' }, 'On this phone') : el('a', { class: 'btn btn-ghost', href }, 'Open'),
           ),
         );

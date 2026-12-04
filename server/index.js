@@ -115,7 +115,27 @@ async function route(req, res) {
     return json(res, 201, result);
   }
   if (p === '/api/apps' && req.method === 'GET') {
-    const ids = (url.searchParams.get('ids') || '').split(',').filter(store.validId).slice(0, 200);
+    const raw = url.searchParams.get('ids');
+    const ids = (raw || '').split(',').filter(store.validId).slice(0, 200);
+    if (localAdmin(req) && (raw === null || url.searchParams.get('local') === '1')) {
+      const seen = new Set();
+      const merged = [];
+      for (const id of ids) {
+        const v = store.publicView(store.get(id));
+        if (v && !seen.has(v.id)) {
+          seen.add(v.id);
+          merged.push(v);
+        }
+      }
+      for (const v of store.listLocal()) {
+        if (!seen.has(v.id)) {
+          seen.add(v.id);
+          merged.push(v);
+        }
+        if (merged.length >= 200) break;
+      }
+      return json(res, 200, { apps: merged, local: true });
+    }
     return json(res, 200, { apps: ids.map((id) => store.publicView(store.get(id))).filter(Boolean) });
   }
   if ((r = m(/^\/api\/apps\/([\w-]+)$/))) {
