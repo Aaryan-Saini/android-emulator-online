@@ -14,7 +14,7 @@ const SYSTEM_PACKAGES = /^(android|com\.android\.settings|com\.android\.permissi
 // start something real, like a shift or a timer.)
 const ADVANCE = /^(allow|ok|okay|got it|continue|i understand.*|.*continue$|i agree|agree|agree and continue|accept|accept all|accept & continue|get started|next|skip|let'?s go|proceed|understood|sign ?in|log ?in|login|i already have an account|already have an account.*)$/i;
 // What a sign-in form's fields ask for (their hint, label or id).
-const LOGIN_FIELD = /e-?mail|user ?name|user ?id|login|log ?in|sign ?in|phone|mobile|password|passcode|\bpin\b|organi[sz]ation|company|workspace|employee|member|account|\bcode\b/i;
+const LOGIN_FIELD = /e-?mail|user ?name|user ?id|login|log ?in|sign ?in|phone|mobile|password|passcode|\bm?-?pin\b|organi[sz]ation|company|workspace|employee|member|account|\bcode\b|\b(staff|client|customer|student|login|member) ?id\b|^\s*id\s*$/i;
 // Boxes that are never part of a sign-in: typing a saved email or password there could send it to people.
 const NOT_LOGIN_FIELD = /search|message|comment|reply|caption|note|feedback|chat|write|post|describe|say something|type (a|your)/i;
 // A form that creates an account rather than signing in.
@@ -29,6 +29,29 @@ const PASSWORD_MODE = /^((log ?in|sign ?in) (with|using|via) password|use (a |yo
 const ERROR_TEXT = /invalid|incorrect|wrong|doesn.?t match|don.?t match|not match|not found|no account|not recogni[sz]ed|failed|error|try again|unable|not valid|expired|locked|disabled/i;
 // Never press these, whatever else matches.
 const NEVER = /google|apple|facebook|microsoft|github|twitter|forgot|reset|otp|register|sign ?up|create|new account|show|hide|terms|privacy|policy|help|cancel|deny|don.?t|not now|no thanks|later|close|delete|remove|logout|log ?out|sign ?out/i;
+// Ways from a welcome screen into the sign-in form. Looked for before any other button: a big "Get started" next to
+// a small "I already have an account" usually leads to signing up instead.
+const SIGN_IN_ENTRY = new RegExp(
+  [
+    '^(sign ?in|log ?in|login)( (with|using|via) (e-?mail|email address|phone|phone number|mobile|mobile number|password|user ?name|user ?id|account|credentials))?( (here|now|instead))?$',
+    '^(continue|proceed) (with|using|via) (e-?mail|email address|phone|phone number|mobile|mobile number|password|user ?name)$',
+    '^use (e-?mail|email address|phone|phone number|mobile|mobile number|password|user ?name)( instead)?$',
+    '^(i )?(already )?(have an account|got an account)\\b',
+    '^already (a member|registered|a user|a customer|signed up)\\b',
+    '^(existing|returning) (user|customer|member|account)\\b',
+  ].join('|'),
+  'i',
+);
+// The sign-in entry may mention signing up ("Already registered? Log in"): only these stop it.
+const NEVER_ENTRY = /google|apple|facebook|microsoft|github|twitter|forgot|reset|otp|terms|privacy|policy|help|cancel|delete|remove|logout|log ?out|sign ?out/i;
+// Apps where browsing works without an account: where the sign-in usually lives. Tried once each, as a last resort.
+const ACCOUNT_ENTRY = /^(profile|account|my account|me|you|sign ?in|log ?in|login)$/i;
+// Text that only a sign-in screen has: its heading or a "forgot password" link (matched on the cleaned label)...
+const SIGN_IN_HEAD = /^(welcome back|(sign|log) ?in to|login to)\b|forgot (your )?(password|pin|mpin|passcode)/i;
+// ...or an invitation to sign up instead, asked as a question ("Don't have an account? Sign up", "New here?").
+const SIGN_IN_PROMPT = /(don.?t|do not) have an account|\bnew (here|user|to [^?]{1,30})\?|not (a member|registered)( yet)?\?/i;
+// Browsers an app may open its sign-in page in (Chrome Custom Tabs): part of the sign-in, not the app leaving.
+const BROWSERS = /^(com\.android\.chrome|com\.chrome\.(beta|dev|canary)|org\.chromium\.chrome|com\.google\.android\.webview|com\.android\.browser)$/;
 
 function parseNodes(xml) {
   const attr = (n, a) => {
@@ -49,6 +72,7 @@ function parseNodes(xml) {
       clean: label.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''),
       hint: attr(n, 'hint'),
       clickable: attr(n, 'clickable') === 'true',
+      scrollable: attr(n, 'scrollable') === 'true',
       enabled: attr(n, 'enabled') !== 'false',
       password: attr(n, 'password') === 'true',
       editable: /EditText|AutoCompleteTextView/.test(cls),
@@ -164,18 +188,30 @@ function systemAllowButton(ui) {
 
 // Does this screen look like a form to sign in (and not, say, a chat, a search, or a form to create an account)?
 // Only such a screen is ever typed into. `fields` are the editable fields the sign-in may fill.
-function looksLikeSignIn(ui, fields) {
+// strict: after opening a "Profile" or "Account" area, where a form may also edit a signed-in profile: then only a
+// screen that clearly signs in counts (a password box, or sign-in wording), never just an "Email" box.
+function looksLikeSignIn(ui, fields, strict = false) {
   const passwords = fields.filter((n) => n.password).length;
   if (passwords >= 2) return false; // password + confirm password: creating an account
-  const signInButton = ui.nodes.some((n) => !n.editable && SIGN_IN_TEXT.test(n.clean));
-  const signUp = ui.nodes.some((n) => !n.editable && SIGN_UP.test(n.label) && !/already/i.test(n.label));
-  if (signUp && !signInButton) return false;
+  // Signs of a sign-in screen: its button or heading ("Log in", "Welcome back", "Sign in to…"), a "Forgot
+  // password?" link, or an invitation to sign up instead ("Don't have an account? Sign up").
+  const signInMark = ui.nodes.some((n) => !n.editable && (SIGN_IN_TEXT.test(n.clean) || SIGN_IN_HEAD.test(n.clean) || SIGN_IN_PROMPT.test(n.label)));
+  // Signs of a form that creates an account. Not the invitation line under a sign-in form, and not "Already…".
+  const signUp = ui.nodes.some((n) => !n.editable && SIGN_UP.test(n.label) && !/already/i.test(n.label) && !SIGN_IN_PROMPT.test(n.label));
+  if (signUp && !signInMark) return false;
   if (passwords === 1) return true;
+  if (strict) return signInMark;
   // No password field yet: a first step (email, username, phone, organisation code…), known by what it asks for,
   // in the field itself or in a short caption above it (common in Flutter apps).
-  const caption = ui.nodes.some((n) => !n.editable && n.label.length < 30 && /^(e-?mail( address)?|user ?name|user ?id|password|(phone|mobile)( number)?|organi[sz]ation( code)?)\b/i.test(n.clean));
-  return signInButton || caption || fields.some((n) => LOGIN_FIELD.test(`${n.hint} ${n.label} ${n.id}`));
+  const caption = ui.nodes.some(
+    (n) => !n.editable && n.label.length < 40 &&
+      /^(enter (your |the )?)?(e-?mail( address| id)?|user ?name|user ?id|login id|password|m-?pin|pin|passcode|(phone|mobile)( number| no)?|organi[sz]ation( code)?|employee (id|code)|staff id)\b/i.test(n.clean),
+  );
+  return signInMark || caption || fields.some((n) => LOGIN_FIELD.test(`${n.hint} ${n.label} ${fieldName(n)}`));
 }
+
+// A field's own name from its resource id ("com.app:id/et_email" -> "et_email"), without the package part.
+const fieldName = (n) => n.id.replace(/^.*:id\//, '');
 
 const pressable = (n) => n.enabled && (n.clickable || /Button/.test(n.cls)) && n.clean && !NEVER.test(n.clean);
 
@@ -193,6 +229,19 @@ function findButton(ui, re, below = -1) {
   matches.sort((a, b) => b.area - a.area);
   return matches[0] || null;
 }
+
+// A button by its words even when the words sit in a text inside a tappable box (the box has no text of its own,
+// common in custom buttons and bottom bars). Pressing the text taps its middle, which the box receives.
+function findByText(ui, re, never = NEVER, skip = () => false) {
+  const ok = (n) => n.enabled && n.clean && !n.editable && re.test(n.clean) && !never.test(n.clean) && !skip(n);
+  const own = ui.nodes.filter((n) => ok(n) && (n.clickable || /Button/.test(n.cls)));
+  const inBox = ui.nodes.filter((n) => ok(n) && !n.clickable && n.label.length < 60);
+  const list = own.length ? own : inBox;
+  list.sort((a, b) => b.area - a.area);
+  return list[0] || null;
+}
+// The way into the sign-in form on this screen, if there is one.
+const findSignInEntry = (ui) => findByText(ui, SIGN_IN_ENTRY, NEVER_ENTRY);
 
 /**
  * Logged out, logged in, or can't tell? Used after restoring a saved sign-in.
@@ -301,7 +350,47 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
   const plain = fields.filter((f) => !f.secret && f.value !== '');
   const secret = fields.filter((f) => f.secret && f.value !== '');
   const loginLabels = new Set();
-  const st = { pi: 0, si: 0, typedPlain: [], screen: { typed: [], submitted: false, switched: false }, advanced: 0, idle: 0, relaunched: 0, done: false, clearReads: 0, notSignIn: 0, focusFails: 0 };
+  const st = { pi: 0, si: 0, typedPlain: [], screen: { typed: [], submitted: false, switched: false }, advanced: 0, idle: 0, relaunched: 0, done: false, clearReads: 0, notSignIn: 0, focusFails: 0, entries: 0, scrolls: 0, tried: new Set(), browserReads: 0, inBrowser: false };
+  // Into the sign-in form: a sign-in button or link on this screen ("Log in", "I already have an account"…).
+  const enterSignIn = async (ui) => {
+    if (st.entries >= 4) return false;
+    const entry = findSignInEntry(ui);
+    if (!entry) return false;
+    st.entries++;
+    st.idleSince = 0;
+    onStep(`Tapping “${entry.clean}”`);
+    await press(entry, ui);
+    await io.settle(300, 2000);
+    return true;
+  };
+  // Nothing to tap and nothing to fill: the sign-in boxes may be further down. Scroll the biggest scrolling area.
+  const scrollDown = async (ui) => {
+    if (st.scrolls >= 2) return false;
+    const area = ui.nodes.filter((n) => n.scrollable && n.area > 0).sort((a, b) => b.area - a.area)[0];
+    if (!area) return false;
+    const [x1, y1, x2, y2] = (area.bounds.match(/\d+/g) || []).map(Number);
+    if (!(y2 - y1 > 200)) return false;
+    st.scrolls++;
+    const x = Math.round((x1 + x2) / 2);
+    onStep('Looking further down for the sign-in');
+    const [from, to] = [Math.round(y1 + (y2 - y1) * 0.78), Math.round(y1 + (y2 - y1) * 0.3)];
+    if (io.swipe) await io.swipe(x, from, x, to);
+    else await shell(serial, `input swipe ${x} ${from} ${x} ${to} 350`, { timeout: 10000 }).catch(() => {});
+    await io.settle(300, 1500);
+    return true;
+  };
+  // An app that works without an account: its sign-in is usually behind "Profile", "Account" or "Login". Each once.
+  const openAccountArea = async (ui) => {
+    if (st.tried.size >= 3) return false;
+    const spot = findByText(ui, ACCOUNT_ENTRY, NEVER_ENTRY, (n) => st.tried.has(n.clean.toLowerCase()));
+    if (!spot) return false;
+    st.tried.add(spot.clean.toLowerCase());
+    st.idleSince = 0;
+    onStep(`Tapping “${spot.clean}”`);
+    await press(spot, ui);
+    await io.settle(300, 2000);
+    return true;
+  };
   const allUsed = () => st.pi >= plain.length && st.si >= secret.length;
   const check = () => {
     if (cancelled()) throw Object.assign(new Error('Sign-in was cancelled.'), { cancelled: true });
@@ -337,7 +426,11 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       await io.settle(250, 1500);
       continue;
     }
-    if (ui.pkg && ui.pkg !== pkg) {
+    // The app opened its sign-in page in the browser (Chrome Custom Tabs): sign in there like in the app.
+    if (ui.pkg && ui.pkg !== pkg && BROWSERS.test(ui.pkg) && st.browserReads++ < 60) {
+      if (!st.inBrowser) onStep('Signing in on the app\x27s web page');
+      st.inBrowser = true;
+    } else if (ui.pkg && ui.pkg !== pkg) {
       if (SYSTEM_PACKAGES.test(ui.pkg)) {
         await io.key(4);
         await io.settle(250, 1500);
@@ -391,7 +484,11 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       // Only ever type into a sign-in form. Anything else (the app is still signed in, a form to create an account,
       // a chat or search screen) gets no typing and no button presses: a saved email typed into a chat box and
       // sent with Enter would go to real people.
-      if (!st.screen.typed.length && !looksLikeSignIn(ui, inputs)) {
+      if (!st.screen.typed.length && !looksLikeSignIn(ui, inputs, st.tried.size > 0)) {
+        // Not a sign-in form (a search box on a home screen, a form to create an account), but maybe it has the
+        // way in: "Log in" or "Already have an account? Log in". (Not "Profile" here: in an app that is still
+        // signed in that can lead to a form to edit the profile.)
+        if (await enterSignIn(ui)) continue;
         if (++st.notSignIn >= 4) {
           return { ok: false, notSignIn: true, message: 'This screen does not look like a sign-in form, so nothing was typed. If the app is still signed in, sign out in the app first, or sign in on the phone.' };
         }
@@ -532,7 +629,10 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       await io.settle(400, 1500);
       continue;
     }
-    const next = st.advanced < 12 ? findButton(ui, ADVANCE) : null;
+    // The way into the sign-in comes first: on a welcome screen with a big "Get started" and a small "I already
+    // have an account", the small one is the sign-in.
+    if (await enterSignIn(ui)) continue;
+    const next = st.advanced < 12 ? findButton(ui, ADVANCE) || findByText(ui, ADVANCE) : null;
     if (next) {
       st.idleSince = 0; // acting on a screen: restart the "waiting for the app" clock
       onStep(`Tapping “${next.clean}”`);
@@ -542,6 +642,9 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       continue;
     }
     if (!st.idleSince) st.idleSince = Date.now();
+    // Still nothing after a few seconds (not just a splash screen): look further down, then where apps that work
+    // without an account keep their sign-in.
+    if (Date.now() - st.idleSince > 3000 && ((await scrollDown(ui)) || (await openAccountArea(ui)))) continue;
     if (Date.now() - st.idleSince > 30000) return { ok: false, message: 'Could not find a sign-in screen in this app. Sign in on the phone instead.' };
     onStep('Waiting for the app');
     await (io.a11y ? io.settle(120, 400) : io.settle(500, 1500));
