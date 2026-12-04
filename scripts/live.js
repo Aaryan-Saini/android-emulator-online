@@ -12,14 +12,16 @@ const cfg = require('../server/config');
 const { adb } = require('../server/adb');
 
 const ROOT = path.join(__dirname, '..');
-const URL = `http://localhost:${cfg.PORT}/`;
+const URL = `http://localhost:${cfg.PORT}/`; // what the browser opens
+// Where to check that it answers: the address the server listens on (127.0.0.1 unless HOST opens it wider).
+const CHECK = `http://${cfg.HOST === '0.0.0.0' || cfg.HOST === '::' ? '127.0.0.1' : cfg.HOST}:${cfg.PORT}/`;
 const WIN = process.platform === 'win32';
 const args = process.argv.slice(2);
 const action = args.find((a) => !a.startsWith('--')) || 'start';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const up = () => new Promise((resolve) => {
-  const req = http.get(URL, { timeout: 2000 }, (res) => { res.resume(); resolve(res.statusCode < 500); });
+  const req = http.get(CHECK, { timeout: 2000 }, (res) => { res.resume(); resolve(res.statusCode < 500); });
   req.on('timeout', () => req.destroy());
   req.on('error', () => resolve(false));
 });

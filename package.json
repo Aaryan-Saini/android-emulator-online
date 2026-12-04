@@ -3,8 +3,24 @@
   "version": "1.0.0",
   "private": true,
   "description": "Android emulator online: run any Android app (APK) in your browser on a real, disposable Android phone. Self-hosted, with one-click test accounts.",
-  "keywords": ["android", "android-emulator", "emulator", "online-emulator", "apk", "run-apk-online", "browser", "app-testing", "scrcpy", "webcodecs", "self-hosted", "appetize-alternative"],
-  "repository": { "type": "git", "url": "https://github.com/Aaryan-Saini/android-emulator-online.git" },
+  "keywords": [
+    "android",
+    "android-emulator",
+    "emulator",
+    "online-emulator",
+    "apk",
+    "run-apk-online",
+    "browser",
+    "app-testing",
+    "scrcpy",
+    "webcodecs",
+    "self-hosted",
+    "appetize-alternative"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Aaryan-Saini/android-emulator-online.git"
+  },
   "main": "server/index.js",
   "scripts": {
     "setup": "node scripts/setup.js",

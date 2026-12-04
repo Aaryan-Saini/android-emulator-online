@@ -11,6 +11,7 @@ const { log } = require('./util');
 
 const pool = new DevicePool();
 const sessions = new SessionManager(pool);
+let ready = false; // true once the phones and sessions from before a restart are taken back (see route())
 
 const TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -97,9 +98,15 @@ async function route(req, res) {
   // ---------- pages ----------
   if (req.method === 'GET' && p === '/') return serveStatic(res, '/index.html');
   if (req.method === 'GET' && m(/^\/app\/[\w-]+\/?$/)) return serveStatic(res, '/app.html');
+  if (req.method === 'GET' && m(/^\/duo\/[\w-]+\/?$/)) return serveStatic(res, '/duo.html'); // two phones side by side
   if (req.method === 'GET' && p === '/favicon.ico') return serveStatic(res, '/assets/favicon.svg');
   if (req.method === 'GET' && p === '/assets/fonts/geist.woff2') return sendFile(res, FONT, { cache: 'public, max-age=31536000, immutable' });
   if (req.method === 'GET' && p.startsWith('/assets/')) return serveStatic(res, p);
+
+  // Right after a (re)start, until the phones and sessions still running are taken back, nothing may ask for a
+  // phone: the pool would believe there are none and could start one on a port that is still taken, or a page
+  // could lose its session. The pages wait a moment and ask again.
+  if (!ready && p.startsWith('/api/')) return json(res, 503, { error: 'Starting up, one moment', starting: true });
 
   // ---------- apps ----------
   if (p === '/api/apps' && req.method === 'POST') {
@@ -183,6 +190,10 @@ server.requestTimeout = 0; // large uploads
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024, perMessageDeflate: false });
 server.on('upgrade', (req, socket, head) => {
+  if (!ready) {
+    socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n'); // starting up: the page reconnects in a moment
+    return socket.destroy();
+  }
   const wsUrl = new URL(req.url, 'http://local');
   const match = wsUrl.pathname.match(/^\/ws\/sessions\/([\w-]+)$/);
   const session = match && sessions.get(match[1]);
@@ -231,6 +242,15 @@ process.on('SIGTERM', shutdown);
 
 server.listen(cfg.PORT, cfg.HOST, async () => {
   log('server', `Android Emulator Online running at http://localhost:${cfg.PORT}`);
-  await pool.start();
-  sessions.restore();
+  try {
+    await pool.start();
+  } catch (e) {
+    log('server', `taking back the running phones failed: ${e.message}`);
+  }
+  try {
+    sessions.restore();
+  } catch (e) {
+    log('server', `taking back the open sessions failed: ${e.message}`);
+  }
+  ready = true;
 });

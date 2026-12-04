@@ -10,7 +10,7 @@ const { spawn } = require('child_process');
 const { EventEmitter } = require('events');
 const cfg = require('./config');
 const { adb, shell } = require('./adb');
-const { run, sleep, log } = require('./util');
+const { run, sleep, log, readJson, writeFileSafe, FORWARD_PORTS } = require('./util');
 const a11y = require('./a11y');
 const crashinfo = require('./crashinfo');
 
@@ -45,6 +45,7 @@ const alive = (pid) => {
     return e.code === 'EPERM';
   }
 };
+const pidAlive = (pid) => Boolean(pid) && alive(pid);
 
 class DevicePool extends EventEmitter {
   constructor() {
@@ -54,15 +55,17 @@ class DevicePool extends EventEmitter {
     this.failures = 0;
     this.pausedUntil = 0;
     this.closed = false;
+    this.reserved = new Set(); // slots whose old emulator is still being closed: no new phone there yet
+    this.lastOnline = new Set(); // phones adb listed at the last look
   }
 
   async start() {
     await adb(null, ['start-server'], { timeout: 30000 }).catch(() => {});
     const online = await this.onlineSerials();
-    let saved = [];
-    try {
-      saved = JSON.parse(fs.readFileSync(REGISTRY, 'utf8'));
-    } catch {}
+    this.lastOnline = online;
+    const saved = [].concat(readJson(REGISTRY, []));
+    const running = await this.ourEmulators(); // this project's emulators still running, frozen ones included
+    const leftovers = [];
     // Look at every slot, not only up to the current limit: after lowering it, phones still running in higher slots
     // are taken over (their sessions continue), not left running unseen. New phones respect the limit.
     const slots = Math.max(cfg.MAX_SLOTS, ...saved.map((s) => (Number.isInteger(s.slot) ? s.slot + 1 : 0)));
@@ -81,13 +84,21 @@ class DevicePool extends EventEmitter {
           this.destroy(d);
           continue;
         }
-        if (!d.paused) this.startHelper(d); // a paused phone restarts its helper when it is woken
+        if (!d.paused) {
+          this.startHelper(d); // a paused phone restarts its helper when it is woken
+          this.isolate(d).catch(() => {});
+        }
         log('pool', `${serial} adopted (${d.state})`);
-      } else if (online.has(serial)) {
-        // Left behind by a run that did not shut down cleanly.
-        await adb(serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {});
+      } else if (online.has(serial) || running.has(cfg.BASE_PORT + slot * 2)) {
+        // Left behind by a run that did not shut down cleanly (a frozen one too): close it properly, and before
+        // anything new starts on its port.
+        const d = new Device(slot, prev && prev.avd);
+        if (prev) Object.assign(d, { pid: prev.pid || null, qemuPid: prev.qemuPid || null, paused: Boolean(prev.paused) });
+        log('pool', `${serial} was left running by an earlier run; closing it`);
+        leftovers.push(this.kill(d));
       }
     }
+    await Promise.all(leftovers);
     this.cleanTempFiles();
     this.watch();
     const limit = cfg.MAX_DEVICES ? `up to ${cfg.MAX_DEVICES} phones` : `as many phones as memory allows (${(os.freemem() / 1024 ** 3).toFixed(1)} GB free now; ${cfg.MEMORY_RESERVE_MB} MB kept for Windows)`;
@@ -110,19 +121,54 @@ class DevicePool extends EventEmitter {
   }
 
   // Phones run as independent processes, so notice a crashed phone by polling instead of a process exit event.
+  // The next look is always scheduled, even if this one fails: otherwise crashes would go unnoticed until a restart.
   watch() {
     const tick = async () => {
       if (this.closed) return;
-      const online = await this.onlineSerials();
-      for (const d of [...this.devices]) {
-        if (d.state === 'booting' || d.state === 'stopping') continue;
-        if (this.check(d)) continue;
-        d.missing = online.has(d.serial) ? 0 : d.missing + 1;
-        if (d.missing >= 3) this.onExit(d, 'stopped responding'); // ~7 s, so a brief adb hiccup is not fatal
+      try {
+        const online = await this.onlineSerials();
+        this.lastOnline = online;
+        for (const d of [...this.devices]) {
+          if (d.state === 'booting' || d.state === 'stopping') continue;
+          if (this.check(d)) continue;
+          d.missing = online.has(d.serial) ? 0 : d.missing + 1;
+          if (d.missing >= 3) this.onExit(d, 'stopped responding'); // ~7 s, so a brief adb hiccup is not fatal
+        }
+        await this.checkAndroid(online);
+      } catch (e) {
+        log('pool', `checking the phones failed (${e.message}); trying again shortly`);
+      } finally {
+        if (!this.closed) setTimeout(tick, 2500);
       }
-      setTimeout(tick, 2500);
     };
     setTimeout(tick, 2500);
+  }
+
+  // Android itself can stop inside a phone whose emulator keeps running (its system process dies or restarts):
+  // nothing above notices, taps fail, and the visitor is left on a dead phone. So about every half-minute, look at
+  // the system process of each phone in use. If it restarted, or is gone at two looks in a row, the phone counts as
+  // crashed: its session moves to a fresh phone with the app.
+  async checkAndroid(online) {
+    const now = Date.now();
+    for (const d of [...this.devices]) {
+      if (d.state !== 'busy' || d.paused || !online.has(d.serial) || now - (d.androidAt || 0) < 30000) continue;
+      d.androidAt = now;
+      const out = await shell(d.serial, 'echo "s=$(pidof system_server) b=$(getprop sys.boot_completed)"', { timeout: 8000 }).catch(() => null);
+      if (out === null || !this.devices.includes(d) || d.state !== 'busy') continue; // slow adb: the watcher handles a phone that is really gone
+      const pid = (out.match(/s=(\d+)/) || [])[1];
+      const ok = Boolean(pid) && /b=1\b/.test(out);
+      if (ok && (!d.systemPid || d.systemPid === pid)) {
+        d.systemPid = pid;
+        d.androidBad = 0;
+        continue;
+      }
+      const restarted = ok && d.systemPid && d.systemPid !== pid;
+      d.androidBad = (d.androidBad || 0) + 1;
+      if (restarted || d.androidBad >= 2) {
+        log('pool', `${d.serial}: Android ${restarted ? 'restarted' : 'stopped working'} inside the phone`);
+        this.onExit(d, 'Android stopped inside the phone');
+      }
+    }
   }
 
   // A phone whose process has ended is gone for certain: say so at once instead of after three missed checks
@@ -138,7 +184,7 @@ class DevicePool extends EventEmitter {
     const list = this.devices.filter((d) => d.state !== 'stopping').map((d) => ({ slot: d.slot, serial: d.serial, port: d.port, state: d.state, pid: d.pid, qemuPid: d.qemuPid, startedAt: d.startedAt, paused: Boolean(d.paused), trimmed: Boolean(d.trimmed), avd: d.avd }));
     try {
       fs.mkdirSync(cfg.DATA, { recursive: true });
-      fs.writeFileSync(REGISTRY, JSON.stringify(list, null, 2));
+      writeFileSafe(REGISTRY, JSON.stringify(list, null, 2)); // never half-written, even on a power cut
     } catch {}
   }
 
@@ -353,6 +399,7 @@ class DevicePool extends EventEmitter {
       if ((await shell(device.serial, 'echo ok', { timeout: 3000 }).catch(() => '')).includes('ok')) break;
       await sleep(150);
     }
+    await this.isolate(device); // phones frozen before this protection existed get it now
     if (!device.a11y || !device.a11y.ready) this.startHelper(device, true); // its helper may have stopped while frozen
     await this.mobileDataOnly(device); // a phone frozen before this setting still has Wi-Fi, which is about to drop
     // A phone that lives on Wi-Fi (no mobile data): its Wi-Fi drops ~10 s after a wake-up (measured), so reconnect it
@@ -389,6 +436,27 @@ class DevicePool extends EventEmitter {
   // connection out both work. Usually answers on the first try (~0.3 s). Gives up after ~5 s.
   // `kickAfterMs`: how long to let the connection come up on its own before reconnecting it (a fresh boot's Wi-Fi
   // needs ~5 s, and switching it off and on in the middle only starts that over).
+  // Apps on a phone can reach this PC's own private address (the emulator maps 10.0.2.2 to it), and there listen
+  // the tools that control every phone: adb (any app could take over all phones, and real phones on USB), this
+  // website (it would count the app as the PC's owner), the phones' own control ports, the screen helpers' and
+  // video's forwarded ports, and the emulator's radio service. A rule inside each phone blocks exactly those ports,
+  // so apps can still reach a development server running on this PC. Needs root: every phone runs `adb root`.
+  async isolate(device) {
+    if (device.isolated) return;
+    const ports = ['5037', String(cfg.PORT), '5554:5683', '6402', `${FORWARD_PORTS[0]}:${FORWARD_PORTS[1]}`, '49152:65535'];
+    const rule = (tool, host, p) => `${tool} -w -C OUTPUT -d ${host} -p tcp --dport ${p} -j REJECT --reject-with tcp-reset 2>/dev/null || ${tool} -w -I OUTPUT -d ${host} -p tcp --dport ${p} -j REJECT --reject-with tcp-reset`;
+    const cmd = [
+      ...ports.map((p) => rule('iptables', '10.0.2.2', p)),
+      ...ports.map((p) => `${rule('ip6tables', 'fec0::2', p)} 2>/dev/null`),
+      // The marker is computed on the phone, so it can only appear in the output when the rule is really in place
+      // (an error message repeats the command text, which holds the formula, not its result).
+      `iptables -w -C OUTPUT -d 10.0.2.2 -p tcp --dport 5037 -j REJECT --reject-with tcp-reset && echo "isolated_$((6*7))"`,
+    ].join('; ');
+    const out = await shell(device.serial, cmd, { timeout: 20000 }).catch((e) => `failed: ${e.message.split('\n').pop()}`);
+    device.isolated = /isolated_42/.test(out);
+    if (!device.isolated) log('pool', `${device.serial}: could not block apps from this PC's private ports (${String(out).trim().split('\n').pop()})`);
+  }
+
   // One look: can the phone reach the internet right now?
   async online(device) {
     return / 204\b/.test(await shell(device.serial, INTERNET_PROBE, { timeout: 4000 }).catch(() => ''));
@@ -488,10 +556,24 @@ class DevicePool extends EventEmitter {
     return proc.pid;
   }
 
-  boot(avd = cfg.AVD) {
-    const used = new Set(this.devices.map((d) => d.slot));
+  // The lowest slot whose port is free. Never one that is still taken: an old emulator being closed (reserved), or
+  // any phone adb still lists there. A new phone on a taken port would fail, or worse, be mistaken for the old one
+  // and handed someone's open session.
+  freeSlot() {
+    const used = new Set([...this.devices.map((d) => d.slot), ...this.reserved]);
     let slot = 0;
-    while (used.has(slot)) slot++;
+    while (used.has(slot) || this.lastOnline.has(`emulator-${cfg.BASE_PORT + slot * 2}`)) slot++;
+    return slot;
+  }
+
+  boot(avd = cfg.AVD) {
+    const slot = this.freeSlot();
+    if (slot >= cfg.MAX_SLOTS) {
+      log('pool', 'no free phone slot right now; trying again shortly');
+      clearTimeout(this.retryTimer);
+      this.retryTimer = setTimeout(() => this.maintain(), 5000);
+      return;
+    }
     const device = new Device(slot, avd);
     this.devices.push(device);
     const args = [
@@ -555,6 +637,7 @@ class DevicePool extends EventEmitter {
     await this.mobileDataOnly(device);
     await this.addTestMedia(device).catch(() => {});
     await this.stripExtras(device);
+    await this.isolate(device);
     // A phone online through Wi-Fi (Light phones) connects a few seconds after boot. It is often handed over the moment
     // it is ready, so wait: an app opened before that fails its first requests (seen 2026-11-28: the app's start-up
     // settings and fonts failed with "Failed host lookup").
@@ -609,10 +692,75 @@ class DevicePool extends EventEmitter {
     if (device.a11y) device.a11y.stop();
     if (unexpected) {
       log('pool', `${device.serial} exited unexpectedly (${why})`);
-      this.emit('died', device);
+      // A phone that stopped responding may still be running: close it for good, so it frees its memory and its
+      // slot (until then no new phone starts there: see kill()).
+      this.kill(device).catch(() => {});
+      try {
+        this.emit('died', device);
+      } catch (e) {
+        log('pool', `moving the session off ${device.serial} failed: ${e.message}`);
+      }
       this.noteCrash(device).catch(() => {});
     }
-    this.maintain();
+    try {
+      this.maintain();
+    } catch (e) {
+      log('pool', `could not reassign phones: ${e.message}`);
+    }
+  }
+
+  // This project's emulator processes, by console port: { port: [{ pid, name }] }. Only processes started from
+  // this project's phone profiles (cfg.PHONES) are listed, never the visitor's own emulators.
+  async ourEmulators() {
+    const avds = new Set(Object.values(cfg.PHONES));
+    const found = new Map();
+    try {
+      let list = [];
+      if (process.platform === 'win32') {
+        const { stdout } = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', "@(Get-CimInstance Win32_Process -Filter \"Name like 'emulator%' or Name like 'qemu-system%'\" | Select-Object ProcessId, Name, CommandLine) | ConvertTo-Json -Compress"], { timeout: 20000 });
+        list = [].concat(JSON.parse(stdout.trim() || '[]')).map((p) => ({ pid: p.ProcessId, name: p.Name, cmd: p.CommandLine || '' }));
+      } else {
+        const { stdout } = await run('ps', ['-eo', 'pid=,comm=,args='], { timeout: 10000 });
+        list = stdout.split('\n').map((l) => l.trim().match(/^(\d+)\s+(\S+)\s+(.*)$/)).filter(Boolean).map((m) => ({ pid: Number(m[1]), name: m[2], cmd: m[3] }));
+      }
+      for (const p of list) {
+        const avd = (p.cmd.match(/-avd\s+"?([\w.-]+)/) || [])[1];
+        const port = Number((p.cmd.match(/-port\s+"?(\d+)/) || [])[1]);
+        if (!port || !avds.has(avd) || !/^(emulator|qemu-system)/i.test(p.name)) continue;
+        if (!found.has(port)) found.set(port, []);
+        found.get(port).push({ pid: p.pid, name: p.name });
+      }
+    } catch {}
+    return found;
+  }
+
+  // Close a phone's emulator for good, frozen or stuck: wake it if frozen (a suspended emulator ignores "kill"),
+  // ask it to quit, and force-close what is still running after a few seconds. Its slot stays reserved until then,
+  // so no new phone is started on a port that is still taken.
+  async kill(device) {
+    this.reserved.add(device.slot);
+    try {
+      let procs = (await this.ourEmulators()).get(device.port) || [];
+      const qemu = procs.find((p) => /^qemu/i.test(p.name));
+      if (qemu) device.qemuPid = device.qemuPid || qemu.pid;
+      if (procs.length) await this.winProcess(device, ['resume']).catch(() => {}); // harmless if it was not frozen
+      await adb(device.serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {});
+      for (let i = 0; i < 20 && procs.length; i++) {
+        await sleep(500);
+        procs = procs.filter((p) => pidAlive(p.pid));
+      }
+      for (const p of procs) {
+        log('pool', `${device.serial} did not close; forcing it (${p.name} ${p.pid})`);
+        if (process.platform === 'win32') await run('taskkill', ['/PID', String(p.pid), '/T', '/F']).catch(() => {});
+        else {
+          try {
+            process.kill(p.pid, 'SIGKILL');
+          } catch {}
+        }
+      }
+    } finally {
+      this.reserved.delete(device.slot);
+    }
   }
 
   // Write down what is known about a crash in data/logs/crashes.log: Windows' crash record and, when crash dumps
@@ -650,21 +798,7 @@ class DevicePool extends EventEmitter {
     if (device.state === 'stopping') return;
     device.state = 'stopping';
     if (device.a11y) device.a11y.stop();
-    if (device.paused) await this.winProcess(device, ['resume']); // a suspended emulator cannot hear "kill"
-    await adb(device.serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {});
-    let gone = false;
-    for (let i = 0; i < 20 && !gone; i++) {
-      await sleep(500);
-      gone = !alive(device.pid) || !(await this.onlineSerials()).has(device.serial);
-    }
-    if (!gone && device.pid) {
-      if (process.platform === 'win32') await run('taskkill', ['/PID', String(device.pid), '/T', '/F']).catch(() => {});
-      else {
-        try {
-          process.kill(device.pid, 'SIGKILL');
-        } catch {}
-      }
-    }
+    await this.kill(device);
     if (this.devices.includes(device)) this.devices.splice(this.devices.indexOf(device), 1);
     log('pool', `${device.serial} destroyed`);
     this.maintain();
@@ -683,4 +817,4 @@ class DevicePool extends EventEmitter {
   }
 }
 
-module.exports = { DevicePool };
+module.exports = { DevicePool, Device };

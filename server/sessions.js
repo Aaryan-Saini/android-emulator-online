@@ -7,11 +7,15 @@ const fs = require('fs');
 const path = require('path');
 const { signIn, typeText, looksSignedOut, grantEverything, keyboardShown } = require('./autologin');
 const appstate = require('./appstate');
-const { newId, log, sleep } = require('./util');
+const { newId, log, sleep, readJson, writeFileSafe } = require('./util');
 
 const KEYCODE = { back: 4, home: 3, recents: 187, power: 26, volup: 24, voldown: 25 };
 const SESSIONS_FILE = path.join(cfg.DATA, 'sessions.json');
 const SAFE_NAME = /^[\w.$]+$/;
+// The tablet screen (see setDisplay): a common 10-inch tablet, 800 x 1280 dp (like the Pixel Tablet; iPad Mini is
+// 768 x 1024). Drawn as 640 x 1024 pixels at density 128, the same number of pixels as before, so no extra work for
+// the PC's software graphics; the video is at most 720 px tall anyway.
+const TABLET = { size: '640x1024', density: 128 };
 
 const INSTALL_ERRORS = [
   [/NO_MATCHING_ABIS/, 'This app only contains native code for processors this phone cannot run.'],
@@ -57,8 +61,21 @@ class Session {
       device: this.device ? { name: 'Pixel 7', android: '15' } : null,
       phone: this.phone,
       phones: Object.keys(cfg.PHONES),
+      screen: screenDp(this.display && this.display.size), // upright size, in the units a browser's device view uses
     };
   }
+}
+
+// A screen's size in dp (what a browser's device view calls its width and height): the phone's own screen from its
+// profile (464 x 1024 at density 180 is 412 x 910, a Pixel 7), or the tablet screen setDisplay gives it.
+const LCD = (cfg.emulatorMode && cfg.emulatorMode.lcd) || { w: 464, h: 1024, dpi: 180 };
+function screenDp(size) {
+  const dp = (px, dpi) => Math.round((px * 160) / dpi);
+  if (size === 'tablet') {
+    const [w, h] = TABLET.size.split('x').map(Number);
+    return { w: dp(w, TABLET.density), h: dp(h, TABLET.density) };
+  }
+  return { w: dp(LCD.w, LCD.dpi), h: dp(LCD.h, LCD.dpi) };
 }
 
 class SessionManager {
@@ -162,17 +179,13 @@ class SessionManager {
     }));
     try {
       fs.mkdirSync(cfg.DATA, { recursive: true });
-      fs.writeFileSync(SESSIONS_FILE, JSON.stringify(list, null, 2));
+      writeFileSafe(SESSIONS_FILE, JSON.stringify(list, null, 2)); // never half-written, even on a power cut
     } catch {}
   }
 
   restore() {
     let list = [];
-    if (cfg.KEEP_PHONES_ON_RESTART) {
-      try {
-        list = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
-      } catch {}
-    }
+    if (cfg.KEEP_PHONES_ON_RESTART) list = [].concat(readJson(SESSIONS_FILE, [])); // or its backup copy if damaged
     const claimed = new Set();
     const resume = [];
     for (const x of list) {
@@ -224,9 +237,14 @@ class SessionManager {
   }
 
   async run(session) {
-    const { app } = session;
-    const device = await this.pool.acquire(session);
+    let device = await this.pool.acquire(session);
     if (session.state === 'ended') return void this.pool.release(device);
+    // A phone that stopped while it was being handed over is no longer in the pool: get another.
+    for (let tries = 0; !this.pool.devices.includes(device) && tries < 2; tries++) {
+      log('session', `${session.id.slice(0, 6)} ${device.serial} stopped while being handed over; getting another phone`);
+      device = await this.pool.acquire(session);
+      if (session.state === 'ended') return void this.pool.release(device);
+    }
     session.device = device;
     log('session', `${session.id.slice(0, 6)} is on ${device.serial}`);
     if (cfg.SESSION_MINUTES > 0) {
@@ -239,6 +257,10 @@ class SessionManager {
   // Install the app on the session's phone and open it (also used to resume a session after a restart).
   async setup(session) {
     const { app, device } = session;
+    // If the phone crashes meanwhile, the session moves to a fresh phone (recover) and runs setup again there.
+    // From then on this run has nothing left to do: it must not end or change the session.
+    const gone = () => session.state === 'ended' || session.device !== device;
+    if (!device) return;
     if (session.client) this.startStream(session);
 
     this.setState(session, 'installing', `Installing ${app.name}`);
@@ -250,16 +272,19 @@ class SessionManager {
       const { stdout } = await adb(device.serial, args, { timeout: 10 * 60000 });
       if (!/Success/.test(stdout)) throw Object.assign(new Error(stdout), { stdout });
     } catch (e) {
+      if (gone()) return;
       const text = `${e.stdout || ''} ${e.stderr || ''} ${e.message}`;
       log('session', `${session.id.slice(0, 6)} install failed: ${text.trim().split('\n').pop()}`);
       throw new Error(friendlyInstallError(text));
     }
-    if (session.state === 'ended') return;
+    if (gone()) return;
     log('session', `${session.id.slice(0, 6)} installed ${app.package} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 
     this.setState(session, 'launching', `Opening ${app.name}`);
     await this.useAngle(session);
-    await this.launch(session);
+    if (gone()) return;
+    await this.launch(session, device);
+    if (gone()) return;
     this.setState(session, 'running');
 
     // Keep a fresh screenshot of the app for the library.
@@ -303,8 +328,9 @@ class SessionManager {
     }, 900);
   }
 
-  async launch(session) {
-    const { app, device } = session;
+  async launch(session, device = session.device) {
+    const { app } = session;
+    if (!device) return;
     if (!SAFE_NAME.test(app.package)) throw new Error('Invalid package name');
     if (app.activity && SAFE_NAME.test(app.activity)) {
       const out = await shell(device.serial, `am start -W -n '${app.package}/${app.activity}'`, { timeout: 60000 }).catch((e) => e.stdout || '');
@@ -343,8 +369,18 @@ class SessionManager {
     return path.join(cfg.DATA, 'phone-states', `${d.serial}-${d.startedAt}`, session.app.id, `${String(name).replace(/[^\w-]/g, '')}.tgz`);
   }
 
-  dropStates(device) {
-    if (device) fs.rmSync(path.join(cfg.DATA, 'phone-states', `${device.serial}-${device.startedAt}`), { recursive: true, force: true });
+  // Never throws: Windows can briefly lock a file (an antivirus scan, a save still finishing), and an error here
+  // used to stop crash detection for good and leave the phone "in use" forever. A locked folder is tried again
+  // later; anything left over is removed at the next start.
+  dropStates(device, later = true) {
+    if (!device) return;
+    const dir = path.join(cfg.DATA, 'phone-states', `${device.serial}-${device.startedAt}`);
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
+    } catch (e) {
+      log('session', `could not remove saved sign-ins of ${device.serial} yet (${e.code || e.message}); trying again shortly`);
+      if (later) setTimeout(() => this.dropStates(device, false), 30000).unref();
+    }
   }
 
   // Fast input for the sign-in automation: through the open scrcpy control channel when there is one.
@@ -457,7 +493,6 @@ class SessionManager {
     const stopping = session.loginRun;
     let finished;
     session.loginRun = new Promise((resolve) => (finished = resolve));
-    const previous = session.signedInAs;
     session.signedInAs = null;
     const epoch = session.loginEpoch || 0;
     const current = () => epoch === (session.loginEpoch || 0) && session.state !== 'ended';
@@ -488,16 +523,11 @@ class SessionManager {
         return Boolean(session.stream);
       };
 
-      // Keep the account we are leaving fresh (its tokens may have been refreshed while it was used), unless it
-      // was saved in the last few minutes anyway.
-      if (root && previous && previous !== account.id && store.account(app, previous) && Date.now() - (device.savedAt[previous] || 0) > 5 * 60000) {
-        step('Saving the current sign-in');
-        const tp = Date.now();
-        await appstate.save(serial, pkg, this.stateFile(session, previous)).then(() => (device.savedAt[previous] = Date.now())).catch(() => {});
-        phase('saved the current sign-in in', tp);
-      }
+      // (The account being left is not saved here: if it was changed by hand inside the app, its data would be
+      // stored under the wrong name, and a later switch back would open the wrong account.)
 
-      // 1) Fast path: put back this account's saved sign-in and reopen the app.
+      // 1) Fast path: put back this account's saved sign-in and reopen the app. It is checked before the phone is
+      // handed back, never in the background while it is in use (resetting the app then would lose the visitor's work).
       const saved = this.stateFile(session, account.id);
       if (root && fs.existsSync(saved)) {
         step('Restoring saved sign-in');
@@ -508,22 +538,22 @@ class SessionManager {
         await shell(serial, `${grants}; ${startCmd}`, { timeout: 60000 });
         device.granted.add(pkg);
         phase('app opened in', ts);
-        device.savedAt[account.id] = fs.statSync(saved).mtimeMs; // the restored copy is this recent
-        session.signedInAs = account.id;
-        this.persistSoon();
-        if (session.login === login) session.login = null;
-        log('session', `${session.id.slice(0, 6)} restored "${account.name}" in ${secs()}s`);
-        report('done', { seconds: Number(secs()), restored: true });
-        // Check in the background that the app accepted it; if not, sign in the slow way.
-        const signedOut = await looksSignedOut(serial, pkg, app.loginTexts || [], session.device.a11y && session.device.a11y.ready ? session.device.a11y : null).catch(() => null);
-        if (!signedOut || !current() || session.signedInAs !== account.id) return;
+        if (!current()) return;
+        step('Checking the saved sign-in');
+        const signedOut = await looksSignedOut(serial, pkg, app.loginTexts || [], device.a11y && device.a11y.ready ? device.a11y : null).catch(() => null);
+        if (!current()) return;
+        if (!signedOut) {
+          device.savedAt[account.id] = fs.statSync(saved).mtimeMs; // the restored copy is this recent
+          session.signedInAs = account.id;
+          this.persistSoon();
+          if (session.login === login) session.login = null;
+          log('session', `${session.id.slice(0, 6)} restored "${account.name}" in ${secs()}s`);
+          report('done', { seconds: Number(secs()), restored: true });
+          return;
+        }
         log('session', `${session.id.slice(0, 6)} saved sign-in for "${account.name}" was not accepted; signing in again`);
         fs.rmSync(saved, { force: true });
-        session.signedInAs = null;
-        if (session.login) return;
-        session.login = login;
-        login.step = 'The saved sign-in had expired. Signing in again';
-        report('working');
+        step('The saved sign-in had expired. Signing in again');
       }
 
       // 2) Sign in by filling the form, as fast as the screen allows.
@@ -575,9 +605,10 @@ class SessionManager {
       // "check the saved details"), and don't retry by typing, which cannot help.
       const offline = !result.ok && current() && /^(Still on the sign-in screen|The app did not move past)/.test(result.message) && !(await this.pool.online(device).catch(() => true));
       if (offline) result = { ok: false, message: 'The phone has no internet, so the app could not reach its server. Your saved details are not the problem.' };
-      // Safety net: if instant filling did not take (and the app did not reject the password itself), sign in again
-      // by typing, and use typing for this app from now on.
-      if (!offline && !result.ok && current() && io.setText && /^(Still on the sign-in screen|The app did not move past)/.test(result.message) && !/don.?t match|invalid|incorrect|wrong|no account|not recogni|locked|disabled|expired/i.test(result.message)) {
+      // Safety net: if instant filling could not put the details in (so nothing was sent to the app's server), sign
+      // in again by typing, and use typing for this app from now on. Never after something was sent: each send is
+      // a real sign-in attempt, and apps lock accounts after a few failures.
+      if (!offline && !result.ok && result.unsent && current() && io.setText) {
         log('session', `${session.id.slice(0, 6)} instant fill did not work for ${pkg} (${result.message}); signing in by typing`);
         step('Trying again by typing');
         result = await attempt({ ...io, setText: undefined });
@@ -611,6 +642,28 @@ class SessionManager {
     }
   }
 
+  // Phone or tablet screen, portrait or landscape, switched on the running phone through Android's own display
+  // settings: a tablet is the same phone told its screen is 800 x 1280 dp (TABLET), well past Android's 600 dp line
+  // between phone and tablet, so apps show their tablet layouts. The video follows the new
+  // shape by itself. The phone is thrown away after the session, so nothing has to be put back.
+  async setDisplay(session, size, orient) {
+    const device = session.device;
+    if (!device || session.state !== 'running') return;
+    const cmds = [];
+    if (size === 'tablet') cmds.push(`wm size ${TABLET.size}`, `wm density ${TABLET.density}`);
+    else if (size === 'phone') cmds.push('wm size reset', 'wm density reset');
+    if (orient === 'portrait' || orient === 'landscape') {
+      cmds.push('settings put system accelerometer_rotation 0', `settings put system user_rotation ${orient === 'landscape' ? 1 : 0}`);
+    }
+    if (!cmds.length) return;
+    await this.wake(session);
+    if (session.device !== device) return;
+    await shell(device.serial, cmds.join('; '), { timeout: 15000 });
+    session.display = { size: size || (session.display && session.display.size) || 'phone', orient: orient || (session.display && session.display.orient) || 'portrait' };
+    log('session', `${session.id.slice(0, 6)} screen: ${session.display.size}, ${session.display.orient}`);
+    this.broadcast(session); // the page's rulers show the new size
+  }
+
   // Types one saved value into whatever field is focused on the phone (for signing in by hand).
   // which: 'username' | 'password' | 'extra:<n>'
   async typeField(session, accountId, which) {
@@ -630,11 +683,16 @@ class SessionManager {
     await this.wake(session);
     const pkg = session.app.package;
     if (!SAFE_NAME.test(pkg)) return;
+    const device = session.device;
+    if (!device) return;
+    const gone = () => session.state === 'ended' || session.device !== device; // crashed meanwhile: see setup()
     if (kind === 'clear') session.signedInAs = null;
     this.setState(session, 'launching', kind === 'clear' ? `Clearing data and reopening ${session.app.name}` : `Restarting ${session.app.name}`);
-    if (kind === 'clear' && session.device.root) await appstate.wipe(session.device.serial, pkg).catch(() => {}); // keeps keystore keys, so saved sign-ins stay usable
-    else await shell(session.device.serial, `input keyevent 3; sleep 0.4; ${kind === 'clear' ? `pm clear '${pkg}'` : `am force-stop '${pkg}'`}`, { timeout: 30000 }).catch(() => {});
-    await this.launch(session).catch(() => {});
+    if (kind === 'clear' && device.root) await appstate.wipe(device.serial, pkg).catch(() => {}); // keeps keystore keys, so saved sign-ins stay usable
+    else await shell(device.serial, `input keyevent 3; sleep 0.4; ${kind === 'clear' ? `pm clear '${pkg}'` : `am force-stop '${pkg}'`}`, { timeout: 30000 }).catch(() => {});
+    if (gone()) return;
+    await this.launch(session, device).catch(() => {});
+    if (gone()) return;
     this.setState(session, 'running');
   }
 
@@ -853,6 +911,9 @@ class SessionManager {
       case 'login-cancel':
         this.cancelLogin(session);
         break;
+      case 'display':
+        this.setDisplay(session, m.size, m.orient).catch(() => {});
+        break;
       case 'type':
         if (typeof m.a === 'string' && typeof m.f === 'string') this.typeField(session, m.a, m.f).catch(() => {});
         break;
@@ -872,8 +933,8 @@ class SessionManager {
     this.stopStream(session);
     this.pool.cancel(session);
     if (session.device) {
+      this.pool.release(session.device); // first: the phone must never stay "in use" with no session
       this.dropStates(session.device);
-      this.pool.release(session.device);
     }
     session.device = null;
     this.broadcast(session, { ...session.status(), error });

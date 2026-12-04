@@ -82,7 +82,9 @@ module.exports = {
   PUBLIC_DIR: path.join(ROOT, 'public'),
 
   PORT: num('PORT', 3000),
-  HOST: env('HOST', '0.0.0.0'),
+  // Only this PC can open it (127.0.0.1). It used to listen on every network the PC is on, so anyone on the same
+  // Wi-Fi could open it and start phones here. Set HOST=0.0.0.0 to open it to your network on purpose.
+  HOST: env('HOST', '127.0.0.1'),
 
   SDK,
   ADB: path.join(SDK, 'platform-tools', exe('adb')),

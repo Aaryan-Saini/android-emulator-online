@@ -1,4 +1,76 @@
 // Shared helpers for both pages.
+
+// Arrived through the page-to-page transition (the phone glides over from the last page): skip the page's own
+// entrance animation so the two do not play on top of each other.
+addEventListener('pagereveal', (e) => {
+  if (e.viewTransition) document.documentElement.classList.add('vt');
+});
+
+// ---------- light / dark ----------
+// The page's head already picked one before the first paint (saved choice, else the system setting). The switch in
+// the header flips it and remembers it; the new look opens out in a circle from the switch. Other open pages of
+// this site (the two-phone page's frames too) follow through the storage event.
+(() => {
+  const KEY = 'handset.theme';
+  const root = document.documentElement;
+  const light = matchMedia('(prefers-color-scheme: light)');
+  const saved = () => {
+    try {
+      return localStorage.getItem(KEY);
+    } catch {
+      return null;
+    }
+  };
+  const system = () => (light.matches ? 'light' : 'dark');
+  function apply(theme) {
+    root.dataset.theme = theme;
+    const bg = getComputedStyle(root).getPropertyValue('--night').trim();
+    if (bg) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bg);
+    const btn = document.getElementById('themeBtn');
+    if (btn) {
+      const label = theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode';
+      btn.setAttribute('aria-label', label);
+      btn.title = label;
+    }
+  }
+  function choose(theme, from) {
+    try {
+      localStorage.setItem(KEY, theme);
+    } catch {}
+    if (!document.startViewTransition || matchMedia('(prefers-reduced-motion: reduce)').matches) return apply(theme);
+    root.classList.add('theme-vt');
+    const vt = document.startViewTransition(() => apply(theme));
+    vt.ready
+      .then(() => {
+        const r = from.getBoundingClientRect();
+        const x = r.left + r.width / 2;
+        const y = r.top + r.height / 2;
+        const end = Math.hypot(Math.max(x, innerWidth - x), Math.max(y, innerHeight - y));
+        root.animate(
+          { clipPath: [`circle(0px at ${x}px ${y}px)`, `circle(${end}px at ${x}px ${y}px)`] },
+          { duration: 620, easing: 'cubic-bezier(0.32, 0.72, 0, 1)', pseudoElement: '::view-transition-new(root)' },
+        );
+      })
+      .catch(() => {});
+    vt.finished.catch(() => {}).finally(() => root.classList.remove('theme-vt'));
+  }
+  apply(saved() || system());
+  light.addEventListener('change', () => saved() || apply(system()));
+  addEventListener('storage', (e) => {
+    if (e.key === KEY) apply(e.newValue || system());
+    if (e.key === null) apply(system()); // storage cleared in another tab
+    if (e.key === 'handset.palette' || e.key === null) {
+      if (e.newValue && e.newValue !== 'ember' && ['cobalt', 'tide', 'volt'].includes(e.newValue)) root.dataset.palette = e.newValue;
+      else delete root.dataset.palette;
+      apply(root.dataset.theme);
+    }
+  });
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest && e.target.closest('#themeBtn');
+    if (btn) choose(root.dataset.theme === 'light' ? 'dark' : 'light', btn);
+  });
+})();
+
 const Handset = (() => {
   const LIB_KEY = 'handset.apps';
 
@@ -13,10 +85,24 @@ const Handset = (() => {
     add(id, ownerKey) {
       const list = library.all().filter((a) => a.id !== id);
       list.unshift({ id, ownerKey, addedAt: Date.now() });
-      localStorage.setItem(LIB_KEY, JSON.stringify(list.slice(0, 200)));
+      try {
+        localStorage.setItem(LIB_KEY, JSON.stringify(list.slice(0, 200)));
+      } catch {} // storage full or blocked: the app still opens, it just is not listed
+    },
+    // Opened an app: it moves to the top of "Your apps" (added if it came from someone's link), keeping its owner
+    // key if this browser uploaded it. So the list is a history, most recent first.
+    touch(id) {
+      const all = library.all();
+      const entry = all.find((a) => a.id === id) || { id, ownerKey: null, addedAt: Date.now() };
+      const list = [{ ...entry, openedAt: Date.now() }, ...all.filter((a) => a.id !== id)];
+      try {
+        localStorage.setItem(LIB_KEY, JSON.stringify(list.slice(0, 200)));
+      } catch {}
     },
     remove(id) {
-      localStorage.setItem(LIB_KEY, JSON.stringify(library.all().filter((a) => a.id !== id)));
+      try {
+        localStorage.setItem(LIB_KEY, JSON.stringify(library.all().filter((a) => a.id !== id)));
+      } catch {}
     },
     ownerKey(id) {
       const entry = library.all().find((a) => a.id === id);
@@ -57,11 +143,11 @@ const Handset = (() => {
       });
       box.append(bg, fg);
     } else {
-      const name = (app && app.name) || '?';
+      const name = ((app && app.name) || '').trim() || '?';
       let hash = 0;
       for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
       const hues = [18, 32, 145, 200, 225, 262, 330];
-      box.append(el('span', { class: 'icon-letter', style: { background: `hsl(${hues[Math.abs(hash) % hues.length]} 45% 38%)` } }, name.trim()[0].toUpperCase()));
+      box.append(el('span', { class: 'icon-letter', style: { background: `hsl(${hues[Math.abs(hash) % hues.length]} 45% 38%)` } }, name[0].toUpperCase()));
     }
     return box;
   }
@@ -85,10 +171,10 @@ const Handset = (() => {
   let toastTimer;
   function toast(text, ms = 2600) {
     let t = document.getElementById('toast');
-    if (!t) {
-      t = el('div', { id: 'toast', class: 'toast', role: 'status' });
-      document.body.append(t);
-    }
+    if (!t) t = el('div', { id: 'toast', class: 'toast', role: 'status' });
+    // In full screen only the full-screen element is drawn: show the message inside it.
+    const host = document.fullscreenElement || document.body;
+    if (t.parentElement !== host) host.append(t);
     t.textContent = text;
     t.classList.add('show');
     clearTimeout(toastTimer);
@@ -96,10 +182,17 @@ const Handset = (() => {
   }
 
   async function api(path, opts = {}) {
-    const res = await fetch(path, opts);
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw Object.assign(new Error(body.error || `Request failed (${res.status})`), { status: res.status });
-    return body;
+    for (let i = 0; ; i++) {
+      const res = await fetch(path, opts);
+      const body = await res.json().catch(() => ({}));
+      // The server was just (re)started and is still taking back its phones: wait a moment and ask again.
+      if (res.status === 503 && body.starting && i < 90) {
+        await new Promise((r) => setTimeout(r, 1000));
+        continue;
+      }
+      if (!res.ok) throw Object.assign(new Error(body.error || `Request failed (${res.status})`), { status: res.status });
+      return body;
+    }
   }
 
   async function copy(text) {
@@ -117,5 +210,226 @@ const Handset = (() => {
     }
   }
 
-  return { library, el, icon, bytes, ago, toast, api, copy };
+  // ---------- "Your apps": this browser's apps, most recently opened first ----------
+  // Shown on the home page and below the phone on the phone page. Apps that no longer exist drop out of the list.
+  async function loadLibrary() {
+    const saved = library.all();
+    if (!saved.length) return [];
+    let apps = [];
+    try {
+      ({ apps } = await api(`/api/apps?ids=${saved.map((a) => encodeURIComponent(a.id)).join(',')}`));
+    } catch {
+      return [];
+    }
+    const found = new Set(apps.map((a) => a.id));
+    for (const s of saved) if (!found.has(s.id)) library.remove(s.id);
+    const order = new Map(saved.map((s, i) => [s.id, i]));
+    return apps.sort((a, b) => order.get(a.id) - order.get(b.id));
+  }
+
+  // One row per app: Open, Copy link, and Delete (apps uploaded in this browser) or Remove (from this list only:
+  // apps opened from someone's link). `current` marks the app on this page's phone.
+  function renderLibrary(apps, list, section, { current } = {}) {
+    list.replaceChildren(
+      ...apps.map((app) => {
+        const href = `/app/${app.id}`;
+        const here = app.id === current;
+        const owned = Boolean(library.ownerKey(app.id));
+        // Facts in their own columns (hidden on narrow screens), not one long joined string.
+        const facts = [app.versionName && `Version ${app.versionName}`, bytes(app.size), ago(app.createdAt)].filter(Boolean);
+        const drop = () => {
+          library.remove(app.id);
+          list.querySelector(`[data-app="${CSS.escape(app.id)}"]`)?.remove();
+          if (!list.children.length) section.hidden = true;
+        };
+        return el(
+          'li',
+          { class: `app-row${here ? ' is-here' : ''}`, 'data-app': app.id },
+          el('a', { class: 'app-main', href }, icon(app, 44), el('span', { class: 'app-text' }, el('strong', {}, app.name), el('span', {}, app.package || ''))),
+          el('span', { class: 'app-facts' }, ...facts.map((f) => el('span', {}, f))),
+          el(
+            'div',
+            { class: 'app-actions' },
+            el('button', {
+              class: 'btn btn-ghost',
+              type: 'button',
+              onclick: async () => toast((await copy(location.origin + href)) ? 'Link copied. Anyone who opens it gets their own phone.' : 'Could not copy the link'),
+            }, 'Copy link'),
+            owned
+              ? el('button', {
+                class: 'btn btn-quiet',
+                type: 'button',
+                onclick: async () => {
+                  if (!confirm(`Delete ${app.name}? Links to it will stop working.`)) return;
+                  try {
+                    await api(`/api/apps/${app.id}`, { method: 'DELETE', headers: { 'X-Owner-Key': library.ownerKey(app.id) || '' } });
+                  } catch (err) {
+                    if (err.status !== 404) return toast(err.message);
+                  }
+                  drop();
+                },
+              }, 'Delete')
+              : el('button', { class: 'btn btn-quiet', type: 'button', title: 'Take it off this list (the app stays available to its link)', onclick: drop }, 'Remove'),
+            here ? el('span', { class: 'app-here' }, 'On this phone') : el('a', { class: 'btn btn-ghost', href }, 'Open'),
+          ),
+        );
+      }),
+    );
+    section.hidden = !apps.length;
+  }
+
+  // ---------- the app's main colour: the background takes it on ----------
+  // Read once from the app's icon (the most vivid hue, by weight of colourful pixels) and remembered per app, so
+  // later visits start in the right colours. Grey or black-and-white icons give null: the palette's own colours stay.
+  const COLOUR_KEY = 'handset.colours';
+  const TINT_KEY = 'handset.tint'; // page path -> ready-made background colours, applied by each page's <head>
+  const readJson = (k) => {
+    try {
+      return JSON.parse(localStorage.getItem(k)) || {};
+    } catch {
+      return {};
+    }
+  };
+  const writeJson = (k, v) => {
+    try {
+      localStorage.setItem(k, JSON.stringify(v));
+    } catch {}
+  };
+  const loadImage = (url) =>
+    new Promise((res) => {
+      const im = new Image();
+      im.onload = () => res(im);
+      im.onerror = () => res(null);
+      im.src = url;
+    });
+
+  async function appColour(app) {
+    const ic = app && app.icon;
+    if (!ic || (ic.kind !== 'image' && ic.kind !== 'adaptive')) return null;
+    const sig = JSON.stringify(ic);
+    const cache = readJson(COLOUR_KEY);
+    if (cache[app.id] && cache[app.id].sig === sig) return cache[app.id].rgb;
+    const N = 40;
+    const cv = document.createElement('canvas');
+    cv.width = cv.height = N;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    if (ic.kind === 'image') {
+      const im = await loadImage(ic.url);
+      if (!im) return null;
+      g.drawImage(im, 0, 0, N, N);
+    } else {
+      if (ic.bg.url) {
+        const im = await loadImage(ic.bg.url);
+        if (im) g.drawImage(im, -N * 0.25, -N * 0.25, N * 1.5, N * 1.5);
+      } else if (ic.bg.color) {
+        g.fillStyle = ic.bg.color;
+        g.fillRect(0, 0, N, N);
+      }
+      const fg = ic.fg && ic.fg.url ? await loadImage(ic.fg.url) : null;
+      if (fg) {
+        const inset = Math.max(0, Math.min(0.4, ic.fg.inset || 0));
+        const size = N * 1.5 * (1 - 2 * inset);
+        const at = N * (-0.25 + 1.5 * inset);
+        g.drawImage(fg, at, at, size, size);
+      }
+    }
+    let px;
+    try {
+      px = g.getImageData(0, 0, N, N).data;
+    } catch {
+      return null;
+    }
+    // Hue histogram (10-degree bins) weighted by how vivid each pixel is; greys, white and black do not count.
+    const bins = Array.from({ length: 36 }, () => ({ w: 0, r: 0, g: 0, b: 0 }));
+    let total = 0;
+    for (let i = 0; i < px.length; i += 4) {
+      if (px[i + 3] < 200) continue;
+      const r = px[i] / 255;
+      const gr = px[i + 1] / 255;
+      const b = px[i + 2] / 255;
+      const max = Math.max(r, gr, b);
+      const min = Math.min(r, gr, b);
+      const d = max - min;
+      if (d < 0.12) continue;
+      const l = (max + min) / 2;
+      const s = d / (1 - Math.abs(2 * l - 1));
+      let h = max === r ? ((gr - b) / d) % 6 : max === gr ? (b - r) / d + 2 : (r - gr) / d + 4;
+      h = (h * 60 + 360) % 360;
+      const w = s * (1 - Math.abs(2 * l - 1));
+      const bin = bins[Math.floor(h / 10) % 36];
+      bin.w += w;
+      bin.r += px[i] * w;
+      bin.g += px[i + 1] * w;
+      bin.b += px[i + 2] * w;
+      total += w;
+    }
+    let best = -1;
+    let bestW = 0;
+    for (let k = 0; k < 36; k++) {
+      const w = bins[k].w + 0.5 * (bins[(k + 35) % 36].w + bins[(k + 1) % 36].w);
+      if (w > bestW) {
+        bestW = w;
+        best = k;
+      }
+    }
+    let rgb = null;
+    if (best >= 0 && total > N * N * 0.02) {
+      const pickBin = [best, (best + 35) % 36, (best + 1) % 36].map((k) => bins[k]).sort((x, y) => y.w - x.w)[0];
+      if (pickBin.w > 0) rgb = [pickBin.r, pickBin.g, pickBin.b].map((v) => Math.round(v / pickBin.w));
+    }
+    cache[app.id] = { sig, rgb };
+    writeJson(COLOUR_KEY, cache);
+    return rgb;
+  }
+
+  function toHsl([r, g, b]) {
+    r /= 255;
+    g /= 255;
+    b /= 255;
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const d = max - min;
+    const l = (max + min) / 2;
+    if (!d) return [0, 0, l];
+    const s = d / (1 - Math.abs(2 * l - 1));
+    let h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    return [(h * 60 + 360) % 360, s, l];
+  }
+  const hsl = (h, s, l, a = 1) => `hsl(${Math.round(((h % 360) + 360) % 360)} ${Math.round(Math.min(1, s) * 100)}% ${Math.round(l * 100)}% / ${a})`;
+
+  // Background colours from one app (or two, on the two-phone page: left glow from the first, right from the
+  // second). Dark and light versions are both set, so switching the theme needs nothing more.
+  function tint(main, second) {
+    const root = document.documentElement;
+    const store = readJson(TINT_KEY);
+    if (!main) {
+      delete root.dataset.appTint;
+      delete store[location.pathname];
+      writeJson(TINT_KEY, store);
+      return;
+    }
+    const [h, s0] = toHsl(main);
+    const s = Math.min(0.85, Math.max(0.42, s0));
+    const two = second ? toHsl(second) : null;
+    const h2 = two ? two[0] : h + 42;
+    const s2 = two ? Math.min(0.85, Math.max(0.42, two[1])) : s;
+    const vars = {
+      '--tint-a-dark': hsl(h, s, 0.36, 0.62),
+      '--tint-b-dark': hsl(h2, s2, 0.5, 0.3),
+      '--tint-c-dark': hsl(h - 38, s, 0.5, 0.22),
+      '--tint-a-light': hsl(h, s * 0.9, 0.8, 0.8),
+      '--tint-b-light': hsl(h2, s2 * 0.9, 0.82, 0.65),
+      '--tint-c-light': hsl(h - 38, s * 0.8, 0.84, 0.55),
+    };
+    for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+    root.dataset.appTint = '';
+    // Remembered for this page, so the next visit paints these colours straight away. Kept small.
+    delete store[location.pathname];
+    store[location.pathname] = vars;
+    const keys = Object.keys(store);
+    for (const k of keys.slice(0, Math.max(0, keys.length - 60))) delete store[k];
+    writeJson(TINT_KEY, store);
+  }
+
+  return { library, el, icon, bytes, ago, toast, api, copy, loadLibrary, renderLibrary, appColour, tint };
 })();

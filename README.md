@@ -154,9 +154,16 @@ flowchart LR
 
 **Test accounts.** Click **+ Add account** beside the phone, give it a name, a username and a password, then switch roles with one click. Accounts can be changed on the computer this runs on, or in the browser that uploaded the app; visitors from elsewhere only get the one-click list.
 
-**Standard or Light phone.** Pick it in the page header; your browser remembers the choice. A Light phone has no status bar or swipe gestures, so Back and Home use the buttons beside the phone.
+**The Phone menu.** Every phone option sits in one menu in the header, next to **End session**; your browser remembers your choices for every new phone.
 
-**Several phones at once.** Click **New phone** in the header to open the same app on another phone in a new tab, for example to sign in as two roles side by side. Each app you open, and each extra tab while the first is still open, gets its own phone, as many as your computer's memory holds. Reopening a tab you just closed continues that phone.
+- **Standard or Light.** A Light phone uses less memory and opens apps faster, but has no status bar or swipe gestures, so Back and Home use the buttons beside the phone.
+- **Phone or Tablet, Portrait or Landscape.** Tablet gives the phone a common 10-inch tablet screen (800 × 1280), so apps show their tablet layout.
+- **Two phones side by side** (phones only): two independent phones on one page, the one you were using and a new one. Each has its own account; click a phone's app name to show another app from your library on it. Handy for testing two roles talking to each other.
+- **New phone** opens the same app on another phone in a new tab, and **Copy link** copies the app's link.
+
+**Several phones at once.** Each app you open, and each extra tab while the first is still open, gets its own phone, as many as your computer's memory holds. Reopening a tab you just closed continues that phone.
+
+**Signing in safely.** One-click sign-in only types into a real sign-in form (never a chat, search or sign-up screen), sends the details once and only after checking they went in correctly, and waits for slow servers. **Stop** halts it before anything else is typed or pressed.
 
 ## Share it beyond your computer
 
@@ -180,7 +187,7 @@ No. iOS apps can only run in Apple's simulator on a Mac.
 No. Phones are drawn on the CPU, which is why a few fast cores matter more than a GPU.
 
 **Can people on other devices use it?**
-Yes. Their device only needs a modern browser; all the work happens on the computer that runs this. Share it over HTTPS (see above).
+By default it opens only on the computer that runs it, so nobody else on your Wi-Fi can use your phones. To open it on purpose, set `HOST=0.0.0.0` (or use the tunnel above). Their device only needs a modern browser; all the work happens on the computer that runs this, and video needs HTTPS (see above).
 
 **Is my data safe?**
 Uploaded apps and saved accounts stay in `data/` on your computer. Every phone is wiped when its session ends, and visitors never see account passwords.
@@ -218,6 +225,7 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 | Setting | Default | What it does |
 | --- | --- | --- |
 | `PORT` | `3000` | Web address port |
+| `HOST` | `127.0.0.1` | Who can open it: only this computer. `0.0.0.0` opens it to your network (anyone on the same Wi-Fi) |
 | `MAX_DEVICES` | `0` | Phones that may run at once. `0` = as many as memory allows |
 | `MEMORY_RESERVE_MB` | `2048` | Memory always left free for Windows and other programs when `MAX_DEVICES` is `0` |
 | `WARM_DEVICES` | `1` | Spare phones kept ready (frozen while they wait, see `FREEZE_SPARE`) |

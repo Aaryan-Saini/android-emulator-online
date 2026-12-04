@@ -4,7 +4,7 @@ const path = require('path');
 const { pipeline } = require('stream/promises');
 const { Transform } = require('stream');
 const { APPS_DIR, MAX_UPLOAD_MB } = require('./config');
-const { newId, sha256, log } = require('./util');
+const { newId, sha256, log, readJson, writeFileSafe } = require('./util');
 const apk = require('./apk');
 
 fs.mkdirSync(APPS_DIR, { recursive: true });
@@ -18,18 +18,16 @@ const validId = (id) => typeof id === 'string' && /^[\w-]{6,40}$/.test(id);
 function get(id) {
   if (!validId(id)) return null;
   if (cache.has(id)) return cache.get(id);
-  try {
-    const meta = JSON.parse(fs.readFileSync(path.join(dirOf(id), 'meta.json'), 'utf8'));
-    cache.set(id, meta);
-    return meta;
-  } catch {
-    return null;
-  }
+  // Falls back to the previous copy (meta.json.bak) if the file is missing or damaged, so a power cut while saving
+  // can never lose the app with its owner key and saved accounts.
+  const meta = readJson(path.join(dirOf(id), 'meta.json'), null);
+  if (meta) cache.set(id, meta);
+  return meta;
 }
 
 function save(meta) {
   cache.set(meta.id, meta);
-  fs.writeFileSync(path.join(dirOf(meta.id), 'meta.json'), JSON.stringify(meta, null, 2));
+  writeFileSafe(path.join(dirOf(meta.id), 'meta.json'), JSON.stringify(meta, null, 2));
 }
 
 function publicView(meta) {

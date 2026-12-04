@@ -1,5 +1,5 @@
 (() => {
-  const { library, el, icon, bytes, ago, toast, api, copy } = Handset;
+  const { library, bytes, api } = Handset;
   const $ = (id) => document.getElementById(id);
   const drop = $('drop');
   const fileInput = $('file');
@@ -10,6 +10,9 @@
     $('dropTitle').textContent = title;
     $('dropSub').innerHTML = sub;
     $('dropProgress').style.width = progress === undefined ? '0' : `${progress}%`;
+    // The phone on the right fills up from the bottom as the upload runs.
+    document.body.classList.toggle('uploading', progress !== undefined);
+    document.body.style.setProperty('--upload', progress === undefined ? 0 : progress / 100);
   }
   const resetDrop = () => setDrop('Drop an APK here', 'or <u>choose a file</u>. .apk, .apks or .xapk, up to 1 GB.');
 
@@ -19,7 +22,8 @@
   }
 
   function upload(file) {
-    if (busy || !file) return;
+    if (!file) return;
+    if (busy) return Handset.toast('One upload at a time: wait for this one to finish.');
     showError('');
     const ext = (file.name.match(/\.[^.]+$/) || [''])[0].toLowerCase();
     if (ext === '.aab') return showError('.aab bundles cannot be installed directly. Export an APK, or a universal .apks with bundletool, and upload that.');
@@ -62,13 +66,25 @@
     showError(msg);
   }
 
+  // Back from the phone page: the browser may restore this page exactly as it was left ("Opening a phone for
+  // you…", upload locked). Start it fresh instead.
+  addEventListener('pageshow', (e) => {
+    if (!e.persisted || !busy) return;
+    busy = false;
+    drop.classList.remove('busy');
+    resetDrop();
+    showError('');
+  });
+
   fileInput.addEventListener('change', () => {
     upload(fileInput.files[0]);
     fileInput.value = '';
   });
-  drop.addEventListener('click', (e) => {
-    if (busy) e.preventDefault();
-  });
+  for (const way of [drop, document.querySelector('.hero-device')]) {
+    way.addEventListener('click', (e) => {
+      if (busy) e.preventDefault();
+    });
+  }
 
   // Drop a file anywhere on the page.
   let depth = 0;
@@ -96,60 +112,13 @@
 
   // ---------- library ----------
   async function renderLibrary() {
-    const saved = library.all();
-    if (!saved.length) return;
-    let apps = [];
-    try {
-      ({ apps } = await api(`/api/apps?ids=${saved.map((a) => a.id).join(',')}`));
-    } catch {
-      return;
-    }
-    const found = new Set(apps.map((a) => a.id));
-    for (const s of saved) if (!found.has(s.id)) library.remove(s.id);
-    const order = new Map(saved.map((s, i) => [s.id, i]));
-    apps.sort((a, b) => order.get(a.id) - order.get(b.id));
-    if (!apps.length) return;
+    const apps = await Handset.loadLibrary(); // most recently opened first
+    if (!apps.length) return Handset.tint(null); // no apps yet: the palette's own colours
+    Handset.renderLibrary(apps, $('apps'), $('library'));
 
-    const list = $('apps');
-    list.replaceChildren(
-      ...apps.map((app) => {
-        const href = `/app/${app.id}`;
-        const details = [app.versionName && `Version ${app.versionName}`, app.package, bytes(app.size), ago(app.createdAt)].filter(Boolean).join('  ·  ');
-        return el(
-          'li',
-          { class: 'app-row' },
-          el('a', { class: 'app-main', href }, icon(app, 48), el('span', { class: 'app-text' }, el('strong', {}, app.name), el('span', {}, details))),
-          el(
-            'div',
-            { class: 'app-actions' },
-            el('button', {
-              class: 'btn btn-ghost',
-              type: 'button',
-              onclick: async () => toast((await copy(location.origin + href)) ? 'Link copied. Anyone who opens it gets their own phone.' : 'Could not copy the link'),
-            }, 'Copy link'),
-            el('button', {
-              class: 'btn btn-quiet',
-              type: 'button',
-              onclick: async (e) => {
-                if (!confirm(`Delete ${app.name}? Links to it will stop working.`)) return;
-                try {
-                  await api(`/api/apps/${app.id}`, { method: 'DELETE', headers: { 'X-Owner-Key': library.ownerKey(app.id) || '' } });
-                } catch (err) {
-                  if (err.status !== 404) return toast(err.message);
-                }
-                library.remove(app.id);
-                e.target.closest('li').remove();
-                if (!list.children.length) $('library').hidden = true;
-              },
-            }, 'Delete'),
-            el('a', { class: 'btn btn-ink', href }, 'Open'),
-          ),
-        );
-      }),
-    );
-    $('library').hidden = false;
-
-    const withShot = apps.filter((a) => a.screenshot).sort((a, b) => order.get(a.id) - order.get(b.id))[0];
+    const withShot = apps.find((a) => a.screenshot);
+    // The background takes on the colour of the app shown on the phone (else the most recent one).
+    Handset.appColour(withShot || apps[0]).then((c) => Handset.tint(c)).catch(() => {});
     if (withShot) {
       const img = new Image();
       img.onload = () => {

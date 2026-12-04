@@ -1,9 +1,20 @@
 (() => {
   const { el, icon, toast, api, copy } = Handset;
   const $ = (id) => document.getElementById(id);
+  // Settings kept in this browser. Storage can be full or blocked: that must never break the page.
+  const prefs = {
+    get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  };
 
   const appId = location.pathname.split('/')[2];
-  const storeKey = `handset.session.${appId}`;
+  const params = new URLSearchParams(location.search);
+  // Inside the two-phone page (/duo/…) each phone is this page in a frame: `embed` gives it a compact look, and
+  // `slot` keeps each frame's phone apart (frames share the tab's sessionStorage).
+  const embed = params.get('embed') === '1';
+  const slot = /^[12]$/.test(params.get('slot') || '') ? params.get('slot') : '';
+  const storeKey = `handset.session.${appId}${slot ? `.${slot}` : ''}`;
+  if (embed) document.body.classList.add('embed');
   const canvas = $('canvas');
   const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true });
   const screenEl = $('screen');
@@ -142,6 +153,10 @@
     flush() {
       for (const f of this.queue) f.close();
       this.queue = [];
+      if (this.pending) {
+        this.pending.close(); // the newest frame kept while the tab was hidden
+        this.pending = null;
+      }
       this.base = null;
       if (this.tick) cancelAnimationFrame(this.tick);
       this.tick = 0;
@@ -197,6 +212,7 @@
     if (!document.hidden && video.pending) {
       const f = video.pending;
       video.pending = null;
+      video.flush(); // frames queued from before the tab was hidden are older: they must not cover this one
       video.draw(f);
     }
   });
@@ -210,9 +226,15 @@
   // ======================================================================
   // Layout: size the phone to the window, keep the stream's aspect ratio
   // ======================================================================
-  const mobile = () => matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 900px) and (max-width: 1024px)').matches;
+  // Compact layout (body.compact in style.css): the stream fills the screen and the buttons run along the bottom.
+  // Phones and small windows get it. A phone of the two-phone page is a narrow frame on a desktop: it keeps the
+  // framed phone and its side rail, unless the frame is too short for the rail or it is a touch screen.
+  const compactQuery = matchMedia('(max-width: 700px), (pointer: coarse) and (max-height: 900px) and (max-width: 1024px)');
+  const coarse = matchMedia('(pointer: coarse)');
+  const mobile = () => (embed ? coarse.matches || innerHeight < 560 : compactQuery.matches);
 
   function layout() {
+    document.body.classList.toggle('compact', mobile());
     const ar = size.w / size.h;
     const landscape = ar > 1;
     phone.classList.toggle('landscape', landscape);
@@ -226,6 +248,12 @@
       const tools = rig.querySelector('.tools');
       maxW = rig.clientWidth;
       maxH = rig.clientHeight - tools.offsetHeight;
+    } else if (embed) {
+      // One half of the two-phone page: no account panel or hint around it, so the phone takes the whole height.
+      // Room for the stage's padding and the phone's own edge (bezel) on both sides.
+      const toolsW = 22 + 56;
+      maxW = stage.clientWidth - toolsW - 80;
+      maxH = Math.min(stage.clientHeight - 84, landscape ? 760 : 1000);
     } else {
       const toolsW = 22 + 56;
       // The account list sits at the left edge; keep the centred phone clear of it on both sides.
@@ -247,8 +275,12 @@
     screenEl.style.height = `${h}px`;
     const short = Math.min(w, h);
     const framed = !mobile() && document.fullscreenElement !== stage;
-    phone.style.setProperty('--bezel-w', framed ? `${Math.max(7, Math.round(short * 0.028))}px` : '0px');
-    phone.style.setProperty('--screen-r', framed ? `${Math.round(short * 0.1)}px` : '0px');
+    // A tablet screen is squarer than a phone's (10:16 against about 9:20): draw it with a tablet's flatter
+    // corners and slimmer edge.
+    const tablet = Math.min(ar, 1 / ar) > 0.55;
+    phone.classList.toggle('tablet', tablet);
+    phone.style.setProperty('--bezel-w', framed ? `${Math.max(7, Math.round(short * (tablet ? 0.022 : 0.028)))}px` : '0px');
+    phone.style.setProperty('--screen-r', framed ? `${Math.round(short * (tablet ? 0.035 : 0.1))}px` : '0px');
     requestQuality();
   }
 
@@ -290,11 +322,9 @@
       if (fps > 0) parts.push(`${fps} fps`);
     }
     const line = $('metaLine');
-    line.replaceChildren();
-    parts.forEach((p, i) => {
-      if (i) line.append(el('span', { class: 'sep' }, '·'));
-      line.append(p);
-    });
+    // Spaced apart by the layout (no separator characters); the green dot shows the stream is live.
+    line.replaceChildren(...parts.map((p) => el('span', {}, p)));
+    line.classList.toggle('live', state === 'running' && rtt !== null);
   }
 
   function overlay(title, sub, { busy = true, actions = [], showIcon = true, watch = false } = {}) {
@@ -329,7 +359,10 @@
   let status = {};
   function render() {
     renderMeta();
-    $('endBtn').hidden = state === 'ended';
+    // No phone to end or set up when the app does not exist or this browser cannot show the stream.
+    const noPhone = state === 'missing' || state === 'unsupported';
+    $('endBtn').hidden = state === 'ended' || noPhone;
+    if (noPhone) $('device').hidden = true;
     switch (state) {
       case 'connecting':
         return overlay('Connecting', '');
@@ -351,7 +384,7 @@
         if (!video.gotFrame) return overlay(app ? `Opening ${app.name}` : 'Opening', '');
         if (login && login.state === 'working') {
           const s = ((Date.now() - (login.startedAt || Date.now())) / 1000).toFixed(1);
-          return overlay(`Signing in as ${login.label}`, `${login.step || 'Starting'} · ${s} s`, { watch: true, actions: [stopLoginBtn] });
+          return overlay(`Signing in as ${login.label}`, `${login.step || 'Starting'}, ${s} s`, { watch: true, actions: [stopLoginBtn] });
         }
         if (login && login.state === 'failed') {
           return overlay(`Couldn’t sign in as ${login.label}`, login.message, {
@@ -413,23 +446,42 @@
 
   // Opened by "New phone": always a phone of its own, never the one this tab's opener had. The flag is removed from
   // the address right away, so reloading this tab keeps its phone instead of starting yet another.
-  const wantsNewPhone = new URLSearchParams(location.search).get('new') === '1';
+  const wantsNewPhone = params.get('new') === '1';
   let freshPhone = wantsNewPhone; // also set by "Start a new session" and by switching the kind of phone
   if (wantsNewPhone) {
     sessionStorage.removeItem(storeKey); // a tab opened from this one may carry a copy of its storage
-    history.replaceState(null, '', location.pathname);
+    const keep = new URLSearchParams(params);
+    keep.delete('new'); // keep embed/slot
+    history.replaceState(null, '', `${location.pathname}${keep.toString() ? `?${keep}` : ''}`);
+  }
+
+  // A network error (the server restarting, a Wi-Fi blip) is retried for a while before the page gives up.
+  async function sessionWithRetry() {
+    for (let i = 0; ; i++) {
+      try {
+        return await ensureSession();
+      } catch (e) {
+        if (e.status || i >= 15) throw e;
+        setState('connecting');
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
   }
 
   async function ensureSession() {
     const saved = sessionStorage.getItem(storeKey);
     if (saved) {
+      // Forget it only when the server says it is gone or over. Any other error (the server restarting, a network
+      // blip) is passed on, so the page tries again later with the same phone instead of starting another.
       try {
         const { session } = await api(`/api/sessions/${saved}`);
         if (session.state !== 'ended') return saved;
-      } catch {}
+      } catch (e) {
+        if (e.status !== 404) throw e;
+      }
       sessionStorage.removeItem(storeKey);
     }
-    const kind = localStorage.getItem(PHONE_KEY);
+    const kind = prefs.get(PHONE_KEY);
     const query = new URLSearchParams();
     if (kind) query.set('phone', kind);
     if (freshPhone) query.set('new', '1');
@@ -439,64 +491,206 @@
     return session.id;
   }
 
-  // ---------- kind of phone (standard, or light: less memory, no status bar) ----------
+  // ---------- the Phone menu: every phone option behind one header button ----------
+  // Kind of phone (Standard or Light), screen (phone or tablet, upright or on its side) and more phones (another
+  // tab, two side by side, the link), so the header stays calm: app, accounts, this menu, End session.
   const PHONE_KEY = 'handset.phone';
   const PHONE_LABELS = {
-    standard: ['Standard phone', 'Full Android 15 that looks and works like a real phone, with the status bar and swipe gestures. Uses about 4 GB of memory.'],
-    light: ['Light phone', 'Uses about 2.5 GB of memory and opens apps faster. Your app looks the same, but there is no status bar or swipe gestures: use the buttons beside the phone.'],
+    standard: ['Standard', 'Full Android with status bar and swipe gestures. About 4 GB of memory.'],
+    light: ['Light', 'Opens apps faster, about 2.5 GB. No status bar: use the buttons beside the phone.'],
   };
   const KIND_CHECK = '<svg class="kind-check" viewBox="0 0 24 24" aria-hidden="true"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>';
-  const kindLabel = (k) => (PHONE_LABELS[k] || [`${k[0].toUpperCase()}${k.slice(1)} phone`])[0];
+  const kindName = (k) => (PHONE_LABELS[k] || [`${k[0].toUpperCase()}${k.slice(1)}`])[0];
   let phoneNow = null;
   let phoneKinds = [];
-  function renderPhoneKind(msg) {
-    phoneKinds = Array.isArray(msg.phones) ? msg.phones : [];
-    $('phoneKind').hidden = phoneKinds.length < 2 || msg.state === 'ended';
-    if ($('phoneKind').hidden) return closeKindMenu();
-    phoneNow = msg.phone;
-    $('phoneKindLabel').textContent = kindLabel(msg.phone);
-    $('phoneKindMenu').replaceChildren(
-      ...phoneKinds.map((k) => {
+  let sessionOver = false;
+
+  // Screen: remembered in this browser and applied to every new phone. The two-phone page shows phones only.
+  const DISPLAY_KEY = 'handset.display';
+  let displayPref = { size: 'phone', orient: 'portrait' };
+  try {
+    displayPref = { ...displayPref, ...JSON.parse(localStorage.getItem(DISPLAY_KEY) || '{}') };
+  } catch {}
+  if (embed) displayPref = { size: 'phone', orient: 'portrait' };
+  let orientPickedAt = 0;
+  const isLandscape = () => size.w > size.h;
+  // Just picked: show the choice while the phone turns; otherwise show how the phone really is.
+  const orientNow = () => (Date.now() - orientPickedAt < 4000 ? displayPref.orient : isLandscape() ? 'landscape' : 'portrait');
+
+  const segmented = (label, options, current, pick) =>
+    el(
+      'div',
+      { class: 'seg', role: 'group', 'aria-label': label },
+      ...options.map(([value, text]) =>
+        el('button', { class: `seg-btn${value === current ? ' is-on' : ''}`, type: 'button', 'aria-pressed': String(value === current), onclick: () => pick(value) }, text),
+      ),
+    );
+  const action = (text, title, run) =>
+    el('button', { class: 'menu-action', type: 'button', role: 'menuitem', title, onclick: () => (closeDeviceMenu(), run()) }, text);
+
+  function renderDevice() {
+    const parts = [];
+    if (phoneKinds.length >= 2 && !sessionOver) {
+      parts.push(el('p', { class: 'menu-label' }, 'Kind of phone'));
+      for (const k of phoneKinds) {
         const item = el(
           'button',
           { class: `kind-item${k === phoneNow ? ' is-current' : ''}`, type: 'button', role: 'menuitemradio', 'aria-checked': String(k === phoneNow), onclick: () => chooseKind(k) },
-          el('span', { class: 'kind-text' }, el('strong', {}, kindLabel(k)), PHONE_LABELS[k] ? el('span', { class: 'kind-desc' }, PHONE_LABELS[k][1]) : null),
+          el('span', { class: 'kind-text' }, el('strong', {}, kindName(k)), PHONE_LABELS[k] ? el('span', { class: 'kind-desc' }, PHONE_LABELS[k][1]) : null),
         );
         item.insertAdjacentHTML('beforeend', KIND_CHECK);
-        return item;
-      }),
-    );
+        parts.push(item);
+      }
+    }
+    if (!embed) {
+      parts.push(el('p', { class: 'menu-label' }, 'Screen'));
+      parts.push(segmented('Screen size', [['phone', 'Phone'], ['tablet', 'Tablet']], displayPref.size, (v) => chooseDisplay('size', v)));
+      parts.push(segmented('Orientation', [['portrait', 'Portrait'], ['landscape', 'Landscape']], orientNow(), (v) => chooseDisplay('orient', v)));
+      parts.push(el('hr', { class: 'kind-sep' }));
+      parts.push(action('New phone', 'This app on another phone, in a new tab', () => window.open(`${location.pathname}?new=1`, '_blank', 'noopener')));
+      // The left phone carries on with this one (its page closes and the new page picks it up); the right one is new.
+      if (displayPref.size !== 'tablet') parts.push(action('Two phones side by side', 'This phone and a new one, on one page', () => (location.href = `/duo/${appId}`)));
+      parts.push(action('Copy link', 'Anyone who opens it gets their own phone', copyLink));
+    }
+    $('deviceMenu').replaceChildren(...parts);
+    $('device').hidden = !parts.length || state === 'missing' || state === 'unsupported';
+    const kind = phoneKinds.length >= 2 && phoneNow ? `${kindName(phoneNow)} ` : '';
+    const shape = displayPref.size === 'tablet' ? 'tablet' : 'phone';
+    $('deviceLabel').textContent = kind ? `${kind}${shape}` : shape[0].toUpperCase() + shape.slice(1);
   }
-  function closeKindMenu() {
-    $('phoneKindMenu').hidden = true;
-    $('phoneKindBtn').setAttribute('aria-expanded', 'false');
+  function onPhoneStatus(msg) {
+    phoneKinds = Array.isArray(msg.phones) ? msg.phones : [];
+    if (msg.phone) phoneNow = msg.phone;
+    sessionOver = msg.state === 'ended';
+    renderDevice();
   }
-  $('phoneKindBtn').addEventListener('click', (e) => {
+  function closeDeviceMenu() {
+    $('deviceMenu').hidden = true;
+    $('deviceBtn').setAttribute('aria-expanded', 'false');
+  }
+  function chooseDisplay(group, value) {
+    if (group === 'orient') orientPickedAt = Date.now();
+    displayPref = { ...displayPref, [group]: value };
+    prefs.set(DISPLAY_KEY, JSON.stringify(displayPref));
+    send({ t: 'display', [group]: value });
+    if (group === 'size') toast(value === 'tablet' ? 'Switching to a tablet screen…' : 'Switching to a phone screen…');
+    renderDevice(); // the menu stays open, so size and orientation can both be set
+  }
+  // A new phone starts as an upright phone: give it the chosen screen once it is ready.
+  function applyDisplay() {
+    if (displayPref.size === 'tablet' || displayPref.orient === 'landscape') send({ t: 'display', size: displayPref.size, orient: displayPref.orient });
+  }
+  async function copyLink() {
+    const ok = await copy(`${location.origin}/app/${appId}`);
+    toast(ok ? 'Link copied. Anyone who opens it gets their own phone.' : 'Could not copy the link');
+  }
+  $('deviceBtn').addEventListener('click', (e) => {
     e.stopPropagation();
-    const menu = $('phoneKindMenu');
+    const menu = $('deviceMenu');
     menu.hidden = !menu.hidden;
-    $('phoneKindBtn').setAttribute('aria-expanded', String(!menu.hidden));
+    $('deviceBtn').setAttribute('aria-expanded', String(!menu.hidden));
   });
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#phoneKind')) closeKindMenu();
+    // The path as it was when clicked: a Screen choice re-renders the menu, so the clicked button is no longer in
+    // the page by now and closest() would wrongly see an outside click.
+    if (!e.composedPath().some((n) => n.id === 'device')) closeDeviceMenu();
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape' || $('phoneKindMenu').hidden) return;
+    if (e.key !== 'Escape' || $('deviceMenu').hidden) return;
     e.stopPropagation(); // Esc closes the menu here; it must not also press Back on the phone
-    closeKindMenu();
+    closeDeviceMenu();
   }, true);
+  renderDevice();
   async function chooseKind(kind) {
-    closeKindMenu();
-    localStorage.setItem(PHONE_KEY, kind);
+    closeDeviceMenu();
+    prefs.set(PHONE_KEY, kind);
     if (kind === phoneNow) return;
-    toast(`Starting a ${kindLabel(kind).toLowerCase()} with your app…`);
+    toast(`Starting a ${kindName(kind).toLowerCase()} phone with your app…`);
     if (sessionId) await api(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
     startNew();
+  }
+
+  // ---------- two-phone page: the app name switches this phone to another app ----------
+  if (embed) {
+    const idBox = document.querySelector('.app-id');
+    idBox.classList.add('app-switch');
+    idBox.tabIndex = 0;
+    idBox.title = 'Show another app on this phone';
+    idBox.insertAdjacentHTML('beforeend', '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>');
+    const appMenu = el('div', { class: 'menu kind-menu app-menu', role: 'menu', 'aria-label': 'App on this phone' });
+    appMenu.hidden = true;
+    idBox.append(appMenu);
+    let filled = false;
+    const fill = async () => {
+      const ids = [...new Set([appId, ...Handset.library.all().map((a) => a.id)])].slice(0, 200);
+      let apps = [];
+      try {
+        apps = (await api(`/api/apps?ids=${ids.map(encodeURIComponent).join(',')}`)).apps || [];
+      } catch {
+        filled = false; // try again next time the menu opens
+      }
+      appMenu.replaceChildren(
+        el('p', { class: 'menu-label' }, 'Show on this phone'),
+        ...apps.map((a) => {
+          const item = el(
+            'button',
+            { class: `kind-item${a.id === appId ? ' is-current' : ''}`, type: 'button', role: 'menuitemradio', 'aria-checked': String(a.id === appId), onclick: () => switchApp(a.id) },
+            icon(a, 28),
+            el('span', { class: 'kind-text' }, el('strong', {}, a.name || a.id)),
+          );
+          item.insertAdjacentHTML('beforeend', KIND_CHECK);
+          return item;
+        }),
+      );
+    };
+    const toggle = (e) => {
+      if (e.target.closest('.app-menu')) return;
+      e.stopPropagation();
+      appMenu.hidden = !appMenu.hidden;
+      if (!appMenu.hidden && !filled) {
+        filled = true;
+        fill();
+      }
+    };
+    idBox.addEventListener('click', toggle);
+    idBox.addEventListener('keydown', (e) => {
+      if (e.target.closest('.app-menu')) return; // Enter/Space on an app in the menu: let that button act
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        toggle(e);
+      }
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.target.closest('.app-switch')) appMenu.hidden = true;
+    });
+    async function switchApp(id) {
+      appMenu.hidden = true;
+      if (id === appId) return;
+      if (sessionId) await api(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {}); // free its memory now
+      sessionStorage.removeItem(storeKey);
+      const q = new URLSearchParams({ embed: '1', slot });
+      if (slot === '2' && !sessionStorage.getItem(`handset.session.${id}.2`)) q.set('new', '1');
+      try {
+        parent.postMessage({ type: 'duo-app', slot, app: id }, location.origin);
+      } catch {}
+      location.href = `/app/${encodeURIComponent(id)}?${q}`;
+    }
+  }
+
+  // A new or ended phone has no sign-in running and no account signed in.
+  function forgetSignIn() {
+    if (!login && !manual && !currentAccount) return;
+    login = null;
+    manual = null;
+    currentAccount = null;
+    renderAccounts();
+    renderAssist();
   }
 
   async function startNew() {
     sessionStorage.removeItem(storeKey);
     freshPhone = true;
+    forgetSignIn();
     if (ws) {
       ws.onclose = null;
       ws.close();
@@ -506,7 +700,7 @@
     expiresAt = null;
     setState('connecting', { message: '', error: false });
     try {
-      sessionId = await ensureSession();
+      sessionId = await sessionWithRetry();
       connect();
     } catch (e) {
       setState('ended', { message: e.message, error: true });
@@ -529,6 +723,7 @@
       if (document.hidden) send({ t: 'visibility', hidden: true });
     };
     sock.onmessage = (e) => {
+      if (ws !== sock) return; // a late message from a connection that was already replaced
       if (typeof e.data !== 'string') {
         const view = new DataView(e.data);
         video.push(view.getUint8(0), Number(view.getBigUint64(1)), new Uint8Array(e.data, 9));
@@ -540,9 +735,13 @@
         if (msg.state === 'ended') {
           sessionStorage.removeItem(storeKey);
           video.reset();
+          forgetSignIn(); // a sign-in that was running must not carry over to the next phone
         }
+        const was = state;
         setState(msg.state, msg);
-        renderPhoneKind(msg);
+        onPhoneStatus(msg);
+        // A phone that just became ready (not one we only reconnected to): give it the chosen screen.
+        if (msg.state === 'running' && !['running', 'reconnecting', 'replaced'].includes(was)) applyDisplay();
         if ((msg.account || null) !== currentAccount) {
           currentAccount = msg.account || null;
           renderAccounts();
@@ -550,6 +749,7 @@
       } else if (msg.type === 'size') {
         size = { w: msg.w, h: msg.h };
         layout();
+        renderDevice();
       } else if (msg.type === 'clipboard') {
         copy(msg.text).then((ok) => ok && toast('Copied from the phone to your clipboard'));
       } else if (msg.type === 'notice') {
@@ -796,6 +996,7 @@
     Home: 122, End: 123, PageUp: 92, PageDown: 93,
   };
   const CTRL_KEYS = { a: 29, c: 31, x: 52, z: 54, y: 53 };
+  const PAGE_KEYS = new Set(['Tab', 'Enter', ' ', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown']);
   const META_CTRL = 0x3000;
   const META_SHIFT = 0x41;
 
@@ -803,7 +1004,19 @@
     if (!live() || e.isComposing || $('acctDialog').open || (login && login.state === 'working')) return;
     const t = e.target;
     if (t.closest && t.closest('input, textarea, [contenteditable]')) return;
+    // In the header, a menu or the app list below, Tab, arrows, Enter and Space work the page, so it can be used from
+    // the keyboard. Letters still go to the phone; so does everything else (the screen, the tools, the accounts).
+    if (t.closest && t.closest('.bar, .menu, .library') && PAGE_KEYS.has(e.key)) return;
     if (t.closest && t.closest('button, a') && (e.key === 'Enter' || e.key === ' ')) return;
+    // AltGr (Ctrl+Alt on Windows) types characters such as @ € { [ \ ~ on many keyboard layouts: that is text.
+    const altGr = (e.getModifierState && e.getModifierState('AltGraph')) || (e.ctrlKey && e.altKey && e.key.length === 1);
+    if (altGr) {
+      if (e.key.length === 1) {
+        e.preventDefault();
+        send({ t: 'text', s: e.key });
+      }
+      return;
+    }
     if (e.ctrlKey || e.metaKey) {
       const k = e.key.toLowerCase();
       if (CTRL_KEYS[k] && !e.altKey) {
@@ -862,15 +1075,23 @@
     if (document.fullscreenElement) document.exitFullscreen();
     else stage.requestFullscreen().catch(() => toast('Full screen is not available here'));
   });
-  $('newPhoneBtn').addEventListener('click', () => {
-    window.open(`${location.pathname}?new=1`, '_blank', 'noopener');
-  });
-  $('shareBtn').addEventListener('click', async () => {
-    const ok = await copy(`${location.origin}/app/${appId}`);
-    toast(ok ? 'Link copied. Anyone who opens it gets their own phone.' : 'Could not copy the link');
-  });
+  // Ending a phone loses everything on it, so the first click only asks: "Click again to end" (for 3 seconds).
+  let endArmed = 0;
+  const disarmEnd = () => {
+    clearTimeout(endArmed);
+    endArmed = 0;
+    $('endBtn').classList.remove('is-armed');
+    $('endBtn').textContent = 'End session';
+  };
   $('endBtn').addEventListener('click', async () => {
     if (!sessionId) return;
+    if (!endArmed) {
+      endArmed = setTimeout(disarmEnd, 3000);
+      $('endBtn').classList.add('is-armed');
+      $('endBtn').textContent = 'Click again to end';
+      return;
+    }
+    disarmEnd();
     await api(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
     sessionStorage.removeItem(storeKey);
   });
@@ -991,7 +1212,16 @@
   }
 
   // Saving sends the full list in the new order; account ids stay the same, so saved sign-ins are kept.
-  async function saveOrder(ids, before) {
+  // Saves run one after another, and only the newest order is applied, so two quick moves cannot land in the wrong
+  // order or undo each other.
+  let orderQueue = Promise.resolve();
+  let orderSeq = 0;
+  function saveOrder(ids, before) {
+    const mine = ++orderSeq;
+    orderQueue = orderQueue.then(() => (mine === orderSeq ? saveOrderNow(ids, before, mine) : null));
+    return orderQueue;
+  }
+  async function saveOrderNow(ids, before, mine) {
     const headers = { 'X-Owner-Key': ownerKey() || '' };
     try {
       const { accounts } = await api(`/api/apps/${appId}/accounts`, { headers });
@@ -1004,7 +1234,10 @@
       });
       app.accounts = res.accounts;
       renderAccounts();
+      editorCache = null;
+      prefetchEditor();
     } catch (e) {
+      if (mine !== orderSeq) return; // a newer move is on its way and will save the whole order
       app.accounts = before;
       renderAccounts();
       toast(`Could not save the new order: ${e.message}`);
@@ -1212,25 +1445,70 @@
   }
 
   // `add`: start with a blank account at the end, ready to type into.
+  // The saved accounts (with passwords) are fetched in the background ahead of time, so "Manage accounts" opens
+  // at once. Each opening also checks for newer ones and swaps them in, unless something was already typed.
+  let editorCache = null;
+  let editorTouched = false;
+  let editorLoaded = false; // the saved accounts are in the editor (until then, saving would drop them)
+  const fetchEditorAccounts = () =>
+    api(`/api/apps/${appId}/accounts`, { headers: { 'X-Owner-Key': ownerKey() || '' } }).then(({ accounts }) => (editorCache = accounts || []));
+  function prefetchEditor() {
+    if (canManage()) fetchEditorAccounts().catch(() => {});
+  }
+  $('acctForm').addEventListener('input', () => (editorTouched = true));
+
+  function fillEditor(accounts, add) {
+    const blank = add || !accounts.length ? accountEditor() : null;
+    $('acctEditors').replaceChildren(...accounts.map((a) => accountEditor(a)), ...(blank ? [blank] : []));
+    return blank;
+  }
+
   async function openEditor({ add = false } = {}) {
     closeMenu();
     $('acctError').hidden = true;
-    let accounts = [];
+    editorTouched = false;
+    const had = editorCache;
+    editorLoaded = Boolean(had);
+    if (had) {
+      const blank = fillEditor(had, add);
+      dialog.showModal();
+      if (blank) blank.querySelector('[data-k="name"]').focus();
+    } else {
+      // Not fetched yet: open now with a short note, fill in a moment.
+      $('acctEditors').replaceChildren(el('p', { class: 'sheet-loading' }, 'Loading your accounts…'));
+      dialog.showModal();
+    }
+    let fresh;
     try {
-      ({ accounts } = await api(`/api/apps/${appId}/accounts`, { headers: { 'X-Owner-Key': ownerKey() || '' } }));
+      fresh = await fetchEditorAccounts();
     } catch (e) {
-      return toast(e.message);
+      if (!had) {
+        dialog.close();
+        toast(e.message);
+      }
+      return;
     }
-    const blank = add || !accounts.length ? accountEditor() : null;
-    $('acctEditors').replaceChildren(...accounts.map((a) => accountEditor(a)), ...(blank ? [blank] : []));
-    dialog.showModal();
-    if (blank) {
-      blank.scrollIntoView({ block: 'nearest' });
-      blank.querySelector('[data-k="name"]').focus();
+    if (!dialog.open) return;
+    if (!had) {
+      // First load: the saved accounts go above anything added while they were loading.
+      const added = [...$('acctEditors').children].filter((box) => box.querySelector('[data-k="name"]'));
+      if (added.length) $('acctEditors').replaceChildren(...fresh.map((a) => accountEditor(a)), ...added);
+      else {
+        const blank = fillEditor(fresh, add);
+        if (blank) blank.querySelector('[data-k="name"]').focus();
+      }
+      editorLoaded = true;
+      return;
     }
+    editorLoaded = true;
+    if (editorTouched || JSON.stringify(had) === JSON.stringify(fresh)) return;
+    const blank = fillEditor(fresh, add);
+    if (blank) blank.querySelector('[data-k="name"]').focus();
   }
 
   $('acctAdd').addEventListener('click', () => {
+    editorTouched = true; // keep what is on screen if the saved accounts arrive now
+    $('acctEditors').querySelector('.sheet-loading')?.remove();
     const ed = accountEditor();
     $('acctEditors').append(ed);
     ed.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -1240,6 +1518,7 @@
 
   function collectEditor() {
     return [...$('acctEditors').children]
+      .filter((box) => box.querySelector('[data-k="name"]')) // skip the "Loading your accounts…" note
       .map((box) => ({
         id: box.dataset.id || undefined,
         label: box.querySelector('[data-k="name"]').value.trim(),
@@ -1292,11 +1571,12 @@
     }
     const str = (v) => (typeof v === 'string' ? v : v == null ? '' : String(v));
     const incoming = list
+      .filter((a) => a && typeof a === 'object') // skip empty or broken entries instead of failing the import
       .map((a) => ({
         label: str(a.label || a.name).trim(),
         username: str(a.username).trim(),
         password: str(a.password),
-        extras: (Array.isArray(a.extras) ? a.extras : []).map((x) => ({ label: str(x.label).trim(), value: str(x.value).trim() })),
+        extras: (Array.isArray(a.extras) ? a.extras : []).filter((x) => x && typeof x === 'object').map((x) => ({ label: str(x.label).trim(), value: str(x.value).trim() })),
       }))
       .filter((a) => a.username || a.password);
     if (!incoming.length) return toast('No accounts found in that file.');
@@ -1307,6 +1587,7 @@
         const { accounts } = await api(`/api/apps/${appId}/accounts`, { headers: { 'X-Owner-Key': ownerKey() || '' } });
         $('acctError').hidden = true;
         $('acctEditors').replaceChildren(...(accounts.length ? accounts.map((a) => accountEditor(a)) : [accountEditor()]));
+        editorLoaded = true;
       } catch (e) {
         return toast(e.message);
       }
@@ -1335,6 +1616,11 @@
 
   $('acctForm').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (!editorLoaded) {
+      $('acctError').textContent = 'One moment: your saved accounts are still loading.';
+      $('acctError').hidden = false;
+      return;
+    }
     const accounts = collectEditor();
     try {
       const res = await api(`/api/apps/${appId}/accounts`, {
@@ -1346,6 +1632,8 @@
       if (!findAccount(currentAccount)) currentAccount = null;
       renderAccounts();
       dialog.close();
+      editorCache = null;
+      prefetchEditor();
       toast(res.accounts.length ? `Saved ${res.accounts.length} account${res.accounts.length > 1 ? 's' : ''}` : 'Accounts removed');
     } catch (err) {
       $('acctError').textContent = err.message;
@@ -1367,11 +1655,17 @@
     }
     document.title = `${app.name} · Android Emulator Online`;
     $('appIcon').replaceChildren(icon(app, 34));
+    // The background takes on this app's main colour (on the two-phone page the outer page does that).
+    if (!embed) Handset.appColour(app).then((c) => Handset.tint(c)).catch(() => {});
     $('appName').textContent = app.name;
-    $('appMeta').textContent = [app.versionName && `Version ${app.versionName}`, app.package].filter(Boolean).join(' · ');
+    $('appMeta').replaceChildren(...[app.versionName && `Version ${app.versionName}`, app.package].filter(Boolean).map((t) => el('span', {}, t)));
     app.accounts = app.accounts || [];
     renderAccounts();
+    prefetchEditor();
     render();
+    // History: this app goes to the top of "Your apps", which is listed below the phone (scroll down).
+    Handset.library.touch(appId);
+    if (!embed) Handset.loadLibrary().then((apps) => Handset.renderLibrary(apps, $('apps'), $('library'), { current: appId }));
 
     if (!window.isSecureContext) {
       return setState('unsupported', {
@@ -1387,7 +1681,7 @@
     }
     await video.init();
     try {
-      sessionId = await ensureSession();
+      sessionId = await sessionWithRetry();
     } catch (e) {
       return setState('ended', { message: e.message, error: true });
     }
