@@ -5,6 +5,7 @@
 //   npm run setup -- --force --gpu=host  force a graphics mode (host | swiftshader | swangle)
 //   --avd=<name>                         build into a separate profile (switch while phones are running)
 //   --screen=464x1024@180                screen size and density
+//   --no-shortcut                        do not put a shortcut on the desktop (made when setup finishes)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -46,6 +47,16 @@ const IMAGE_TAG = (args.find((a) => a.startsWith('--tag=')) || '').slice(6);
 const AS_KIND = ((args.find((a) => a.startsWith('--as=')) || '').slice(5).match(/^[a-z][\w-]{0,20}$/) || [])[0] || '';
 // --no-switch: build only; keep the default phone as it is.
 const noSwitch = args.includes('--no-switch');
+// When setup finishes, a desktop shortcut that starts it (scripts/shortcut.js), unless --no-shortcut or on a CI machine.
+function addShortcut() {
+  if (args.includes('--no-shortcut') || process.env.CI) return;
+  try {
+    const where = require('./shortcut').makeShortcut();
+    console.log(`Desktop shortcut: ${where}. Open it to start Android Emulator Online.`);
+  } catch (e) {
+    console.log(`(No desktop shortcut: ${e.message}. You can still start it with: npm run live)`);
+  }
+}
 const screenArg = (args.find((a) => a.startsWith('--screen=')) || '').slice(9).match(/^(\d+)x(\d+)@(\d+)$/);
 if (screenArg) for (const m of Object.values(MODES)) m.lcd = { w: Number(screenArg[1]), h: Number(screenArg[2]), dpi: Number(screenArg[3]) };
 
@@ -190,6 +201,7 @@ async function main() {
   const hasSnapshot = fs.existsSync(path.join(avdDir, 'snapshots', cfg.SNAPSHOT));
   if (hasSnapshot && fs.existsSync(cfg.EMULATOR_FILE) && !force) {
     console.log(`Emulator profile "${AVD}" with snapshot "${cfg.SNAPSHOT}" already exists. Use --force to rebuild it.`);
+    if (!noSwitch) addShortcut();
     return;
   }
   const img = imageFromConfig() || pickSystemImage();
@@ -246,7 +258,9 @@ async function main() {
   fs.mkdirSync(path.dirname(cfg.EMULATOR_FILE), { recursive: true });
   fs.writeFileSync(cfg.EMULATOR_FILE, JSON.stringify(next, null, 2));
   if (noSwitch) return console.log(`Built profile "${AVD}" (${summary})${AS_KIND ? ` as the "${AS_KIND}" phone` : ''}. The default phone is unchanged.`);
-  console.log(`Done (${summary}). Start Android Emulator Online with: npm start`);
+  console.log(`Done (${summary}).`);
+  addShortcut();
+  console.log('Start it any time with the desktop shortcut, or: npm run live');
 }
 
 main().catch((e) => {

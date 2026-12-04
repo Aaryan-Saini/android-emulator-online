@@ -105,18 +105,18 @@ You need Node.js 18+, the Android SDK and hardware virtualization. [Full require
 git clone https://github.com/Aaryan-Saini/android-emulator-online.git
 cd android-emulator-online
 npm install
-npm run setup     # once, 5–10 minutes: builds the clean phone every session starts from
+npm run setup     # once, 5–10 minutes: builds the clean phone and puts a shortcut on your desktop
 npm run live      # starts it in its own window and opens http://localhost:3000
 ```
 
-Drop an APK on the page, or click the phone to choose one, and it opens on a phone.
+From then on, just open **Android Emulator Online** on your desktop: it starts everything and opens the page. Drop an APK on the page, or click the phone to choose one, and it opens on a phone.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.webp">
   <img src="docs/home-light.webp" alt="The home page: Run any Android app in your browser, with a box to drop an APK and an Android phone beside it" width="100%">
 </picture>
 
-`npm run live -- status` shows whether it's running and how many phones are on, and `npm run live -- stop` stops it and every phone. On Windows, `npm run shortcut` puts an icon on your desktop that does the same as `npm run live`. Prefer to watch the log in this terminal? Use `npm start` instead.
+The desktop shortcut is a Windows shortcut, a `.command` file on macOS, or an app-menu and desktop launcher on Linux. Deleted it? `npm run shortcut` makes it again, and `npm run setup -- --no-shortcut` skips it. `npm run live -- status` shows whether it's running and how many phones are on, and `npm run live -- stop` stops it and every phone. Prefer to watch the log in this terminal? Use `npm start` instead.
 
 Each person who clones this runs their own copy. Uploaded apps, saved accounts and phone data stay in `data/` on your computer and are never committed.
 
