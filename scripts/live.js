@@ -1,10 +1,13 @@
 // One command to run Android Emulator Online: starts it in its own window (so it keeps running when this terminal
-// closes), waits until it answers and opens it in the browser.
+// closes), waits until it answers and opens it in the browser. The desktop shortcut runs this.
 //   npm run live              start it, or just open it if it is already running
 //   npm run live -- status    is it running, and how many phones are on?
 //   npm run live -- stop      stop it and every phone
 //   add --no-open to skip opening the browser, --pause-on-error to keep the window open if it fails to start
-//   (npm run shortcut makes a desktop shortcut that runs this)
+// The port: the configured one (PORT, 3000 by default) when it is free. If another program already uses it, the next
+// free port is taken instead, and remembered in data/live.json so status, stop and the next start find it.
+const fs = require('fs');
+const net = require('net');
 const path = require('path');
 const http = require('http');
 const { spawn, execFileSync } = require('child_process');
@@ -12,19 +15,104 @@ const cfg = require('../server/config');
 const { adb } = require('../server/adb');
 
 const ROOT = path.join(__dirname, '..');
-const URL = `http://localhost:${cfg.PORT}/`; // what the browser opens
+const LIVE_FILE = path.join(cfg.DATA, 'live.json');
 // Where to check that it answers: the address the server listens on (127.0.0.1 unless HOST opens it wider).
-const CHECK = `http://${cfg.HOST === '0.0.0.0' || cfg.HOST === '::' ? '127.0.0.1' : cfg.HOST}:${cfg.PORT}/`;
+const CHECK_HOST = cfg.HOST === '0.0.0.0' || cfg.HOST === '::' ? '127.0.0.1' : cfg.HOST;
+const urlFor = (port) => `http://localhost:${port}/`; // what the browser opens
 const WIN = process.platform === 'win32';
 const args = process.argv.slice(2);
 const action = args.find((a) => !a.startsWith('--')) || 'start';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const up = () => new Promise((resolve) => {
-  const req = http.get(CHECK, { timeout: 2000 }, (res) => { res.resume(); resolve(res.statusCode < 500); });
-  req.on('timeout', () => req.destroy());
-  req.on('error', () => resolve(false));
-});
+function savedPort() {
+  try {
+    const { port } = JSON.parse(fs.readFileSync(LIVE_FILE, 'utf8'));
+    return Number.isInteger(port) && port > 0 && port < 65536 ? port : null;
+  } catch {
+    return null;
+  }
+}
+function rememberPort(port) {
+  try {
+    fs.mkdirSync(cfg.DATA, { recursive: true });
+    fs.writeFileSync(LIVE_FILE, `${JSON.stringify({ port }, null, 2)}\n`);
+  } catch {}
+}
+// The ports it may be on: the configured one first, then the one it moved to last time.
+const knownPorts = () => [...new Set([cfg.PORT, savedPort()].filter(Boolean))];
+
+// Is Android Emulator Online answering on this port? (Not just anything: another program may use the port.)
+const ours = (port) =>
+  new Promise((resolve) => {
+    const req = http.get({ host: CHECK_HOST, port, path: '/api/status', timeout: 2000 }, (res) => {
+      let body = '';
+      res.setEncoding('utf8');
+      res.on('data', (c) => {
+        if (body.length < 8192) body += c;
+      });
+      res.on('end', () => {
+        try {
+          const j = JSON.parse(body);
+          resolve(j.app === 'android-emulator-online' || Boolean(j.pool && typeof j.pool.busy === 'number') || (res.statusCode === 503 && j.starting === true));
+        } catch {
+          resolve(false);
+        }
+      });
+    });
+    req.on('timeout', () => req.destroy());
+    req.on('error', () => resolve(false));
+  });
+
+// Does anything accept connections on this port? Checked on both loopback addresses, because "localhost" in the
+// browser may mean either, and another program may hold just one of them.
+const answers = (port, host) =>
+  new Promise((resolve) => {
+    const s = net.connect({ port, host });
+    const done = (v) => {
+      s.destroy();
+      resolve(v);
+    };
+    s.setTimeout(800, () => done(false));
+    s.once('connect', () => done(true));
+    s.once('error', () => done(false));
+  });
+async function portFree(port) {
+  if ((await answers(port, '127.0.0.1')) || (await answers(port, '::1'))) return false;
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once('error', () => resolve(false));
+    srv.listen(port, cfg.HOST, () => srv.close(() => resolve(true)));
+  });
+}
+
+// The port it is running on now, or null.
+async function runningPort() {
+  for (const p of knownPorts()) if (await ours(p)) return p;
+  return null;
+}
+// A free port to start on: the configured one, else last time's, else the next free one after the configured one.
+async function pickPort() {
+  const known = knownPorts();
+  for (const p of known) if (await portFree(p)) return p;
+  for (let p = cfg.PORT + 1; p < Math.min(cfg.PORT + 100, 65536); p++) if (!known.includes(p) && (await portFree(p))) return p;
+  return null;
+}
+
+// Is this project's server process running (even if it is too busy to answer right now)? Then it must not be started
+// a second time: a second copy on another port would take over the phones and stop the running ones.
+function serverProcessRunning() {
+  const target = path.join(ROOT, 'server', 'index.js').toLowerCase();
+  try {
+    if (WIN) {
+      const ps = `@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.ToLower().Contains($env:AEO_TARGET) }).Count`;
+      return Number(execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', timeout: 20000, env: { ...process.env, AEO_TARGET: target } }).trim()) > 0;
+    }
+    execFileSync('pgrep', ['-f', path.join(ROOT, 'server', 'index.js')], { stdio: 'ignore' });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 async function phones() {
   const out = (await adb(null, ['devices'], { timeout: 5000 }).catch(() => ({ stdout: '' }))).stdout || '';
@@ -35,38 +123,15 @@ async function phones() {
   }).length;
 }
 
-function openBrowser() {
+function openBrowser(port) {
   if (args.includes('--no-open')) return;
-  const cmd = WIN ? ['cmd.exe', ['/d', '/c', 'start', '""', URL]] : [process.platform === 'darwin' ? 'open' : 'xdg-open', [URL]];
+  const url = urlFor(port);
+  const cmd = WIN ? ['cmd.exe', ['/d', '/c', 'start', '""', url]] : [process.platform === 'darwin' ? 'open' : 'xdg-open', [url]];
   spawn(cmd[0], cmd[1], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
-async function start() {
-  if (await up()) {
-    console.log(`Already running at ${URL}`);
-    return openBrowser();
-  }
-  const runJs = path.join(ROOT, 'scripts', 'run.js');
-  if (WIN) {
-    // A minimized window of its own: open it to see the log, close it to stop the server.
-    spawn('cmd.exe', ['/d', '/c', `start "Android Emulator Online" /min "${process.execPath}" "${runJs}"`],
-      { cwd: ROOT, detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
-  } else {
-    spawn(process.execPath, [runJs], { cwd: ROOT, detached: true, stdio: 'ignore' }).unref(); // run.js writes the log
-  }
-  process.stdout.write('Starting');
-  for (let i = 0; i < 60; i++) {
-    await sleep(500);
-    if (await up()) {
-      console.log(`\nRunning at ${URL}`);
-      console.log(WIN ? 'It runs in the minimized "Android Emulator Online" window. Close that window, or run "npm run live -- stop", to stop it.'
-        : 'Run "npm run live -- stop" to stop it.');
-      console.log(`Log: ${path.join(cfg.DATA, 'logs', 'server.log')}`);
-      return openBrowser();
-    }
-    if (i % 4 === 3) process.stdout.write('.');
-  }
-  console.log(`\nIt did not answer at ${URL} within 30 seconds. Run "npm start" to see why.`);
+function failed(message) {
+  console.log(message);
   process.exitCode = 1;
   if (args.includes('--pause-on-error')) { // the desktop shortcut's window would otherwise close before this can be read
     console.log('Press Enter to close.');
@@ -74,11 +139,62 @@ async function start() {
   }
 }
 
-function stopServer() {
+async function start() {
+  const live = await runningPort();
+  if (live) {
+    console.log(`Already running at ${urlFor(live)}`);
+    return openBrowser(live);
+  }
+  if (serverProcessRunning()) {
+    // Running but not answering yet (still starting, or very busy): wait for it instead of starting another copy.
+    process.stdout.write('It is already starting, waiting for it');
+    for (let i = 0; i < 60; i++) {
+      await sleep(500);
+      const p = await runningPort();
+      if (p) {
+        console.log(`\nRunning at ${urlFor(p)}`);
+        return openBrowser(p);
+      }
+      if (i % 4 === 3) process.stdout.write('.');
+    }
+    return failed('\nIt is running but does not answer. Open its window to see why, or run "npm run live -- stop" and start it again.');
+  }
+  const port = await pickPort();
+  if (!port) return failed(`Ports ${cfg.PORT} to ${cfg.PORT + 99} are all in use by other programs. Close one, or set another PORT.`);
+  if (port !== cfg.PORT) {
+    console.log(`Port ${cfg.PORT} is used by another program, so Android Emulator Online starts on port ${port} instead.`);
+    console.log('(The browser keeps "Your apps" and your colours per address, so this address starts with its own list.)');
+  }
+  rememberPort(port);
+  const env = { ...process.env, PORT: String(port) };
+  const runJs = path.join(ROOT, 'scripts', 'run.js');
+  if (WIN) {
+    // A minimized window of its own: open it to see the log, close it to stop the server.
+    spawn('cmd.exe', ['/d', '/c', `start "Android Emulator Online" /min "${process.execPath}" "${runJs}"`],
+      { cwd: ROOT, env, detached: true, stdio: 'ignore', windowsVerbatimArguments: true }).unref();
+  } else {
+    spawn(process.execPath, [runJs], { cwd: ROOT, env, detached: true, stdio: 'ignore' }).unref(); // run.js writes the log
+  }
+  process.stdout.write('Starting');
+  for (let i = 0; i < 60; i++) {
+    await sleep(500);
+    if (await ours(port)) {
+      console.log(`\nRunning at ${urlFor(port)}`);
+      console.log(WIN ? 'It runs in the minimized "Android Emulator Online" window. Close that window, or run "npm run live -- stop", to stop it.'
+        : 'Run "npm run live -- stop" to stop it.');
+      console.log(`Log: ${path.join(cfg.DATA, 'logs', 'server.log')}`);
+      return openBrowser(port);
+    }
+    if (i % 4 === 3) process.stdout.write('.');
+  }
+  failed(`\nIt did not answer at ${urlFor(port)} within 30 seconds. Run "npm start" to see why.`);
+}
+
+function stopServer(port) {
   if (WIN) {
     // The server is whatever listens on the port; its parent is the watcher (run.js), which is stopped first so it
     // doesn't start the server again.
-    const ps = `$c = Get-NetTCPConnection -LocalPort ${cfg.PORT} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    const ps = `$c = Get-NetTCPConnection -LocalPort ${port} -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $c) { 'none'; exit }
 $s = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)"
 $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($s.ParentProcessId)"
@@ -98,21 +214,26 @@ if ($s.CommandLine -match 'index\\.js') { Stop-Process -Id $s.ProcessId -Force; 
 }
 
 async function stop() {
-  const r = stopServer();
-  if (r === 'other') console.log(`Something else is using port ${cfg.PORT}; it is not Android Emulator Online, so it was left alone.`);
+  const port = (await runningPort()) || savedPort() || cfg.PORT;
+  const r = stopServer(port);
+  if (r === 'other') console.log(`Something else is using port ${port}; it is not Android Emulator Online, so it was left alone.`);
   else console.log(r === 'stopped' ? 'Server stopped.' : 'The server was not running.');
   await sleep(500);
   require('./stop-phones'); // prints what it stopped
 }
 
 async function status() {
-  const running = await up();
+  const port = await runningPort();
   const n = await phones();
-  console.log(running ? `Running at ${URL}` : 'Not running. Start it with "npm run live".');
+  console.log(port ? `Running at ${urlFor(port)}` : 'Not running. Start it with "npm run live".');
   console.log(n ? `${n} phone(s) on.` : 'No phones on.');
 }
 
-({ start, stop, status }[action] || (() => {
-  console.log('Use: npm run live [-- status | stop] [--no-open]');
-  process.exitCode = 1;
-}))();
+module.exports = { ours, portFree, runningPort, pickPort, serverProcessRunning }; // for checks; running it does the work below
+
+if (require.main === module) {
+  ({ start, stop, status }[action] || (() => {
+    console.log('Use: npm run live [-- status | stop] [--no-open]');
+    process.exitCode = 1;
+  }))();
+}

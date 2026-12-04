@@ -264,7 +264,7 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| `PORT` | `3000` | Web address port |
+| `PORT` | `3000` | Web address port. If another program already uses it, the desktop shortcut and `npm run live` start on the next free port and open that instead |
 | `HOST` | `127.0.0.1` | Who can open it: only this computer. `0.0.0.0` opens it to your network (anyone on the same Wi-Fi) |
 | `MAX_DEVICES` | `0` | Phones that may run at once. `0` = as many as memory allows |
 | `MEMORY_RESERVE_MB` | `2048` | Memory always left free for Windows and other programs when `MAX_DEVICES` is `0` |

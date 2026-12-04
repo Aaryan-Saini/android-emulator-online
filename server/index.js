@@ -106,7 +106,7 @@ async function route(req, res) {
   // Right after a (re)start, until the phones and sessions still running are taken back, nothing may ask for a
   // phone: the pool would believe there are none and could start one on a port that is still taken, or a page
   // could lose its session. The pages wait a moment and ask again.
-  if (!ready && p.startsWith('/api/')) return json(res, 503, { error: 'Starting up, one moment', starting: true });
+  if (!ready && p.startsWith('/api/')) return json(res, 503, { error: 'Starting up, one moment', starting: true, app: 'android-emulator-online' });
 
   // ---------- apps ----------
   if (p === '/api/apps' && req.method === 'POST') {
@@ -173,7 +173,7 @@ async function route(req, res) {
     });
     return res.end(png);
   }
-  if (req.method === 'GET' && p === '/api/status') return json(res, 200, { pool: pool.stats() });
+  if (req.method === 'GET' && p === '/api/status') return json(res, 200, { app: 'android-emulator-online', pool: pool.stats() });
 
   json(res, 404, { error: 'Not found' });
 }
