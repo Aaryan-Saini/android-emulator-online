@@ -137,6 +137,7 @@ class SessionManager {
     session.local = local;
     this.sessions.set(session.id, session);
     log('session', `${session.id.slice(0, 6)} created for ${app.package} (${session.phone} phone${local ? ', on this PC' : ''})`);
+    this.persistSoon();
     this.armIdle(session);
     this.run(session).catch((err) => {
       log('session', `${session.id.slice(0, 6)} failed: ${err.message}`);
@@ -261,31 +262,38 @@ class SessionManager {
     // From then on this run has nothing left to do: it must not end or change the session.
     const gone = () => session.state === 'ended' || session.device !== device;
     if (!device) return;
-    if (session.client) this.startStream(session);
-
-    this.setState(session, 'installing', `Installing ${app.name}`);
-    const files = store.installFiles(app);
-    const flags = ['-r', '-t', ...(cfg.GRANT_PERMISSIONS ? ['-g'] : [])];
-    const args = files.length > 1 ? ['install-multiple', ...flags, ...files] : ['install', ...flags, files[0]];
-    const t0 = Date.now();
+    device.settingUp = true;
     try {
-      const { stdout } = await adb(device.serial, args, { timeout: 10 * 60000 });
-      if (!/Success/.test(stdout)) throw Object.assign(new Error(stdout), { stdout });
-    } catch (e) {
+      this.setState(session, 'installing', `Installing ${app.name}`);
+      const files = store.installFiles(app);
+      const flags = ['-r', '-t', ...(cfg.GRANT_PERMISSIONS ? ['-g'] : [])];
+      const args = files.length > 1 ? ['install-multiple', ...flags, ...files] : ['install', ...flags, files[0]];
+      const t0 = Date.now();
+      try {
+        const { stdout } = await adb(device.serial, args, { timeout: 10 * 60000 });
+        if (!/Success/.test(stdout)) throw Object.assign(new Error(stdout), { stdout });
+      } catch (e) {
+        if (gone()) return;
+        const text = `${e.stdout || ''} ${e.stderr || ''} ${e.message}`;
+        log('session', `${session.id.slice(0, 6)} install failed: ${text.trim().split('\n').pop()}`);
+        throw new Error(friendlyInstallError(text));
+      }
       if (gone()) return;
-      const text = `${e.stdout || ''} ${e.stderr || ''} ${e.message}`;
-      log('session', `${session.id.slice(0, 6)} install failed: ${text.trim().split('\n').pop()}`);
-      throw new Error(friendlyInstallError(text));
-    }
-    if (gone()) return;
-    log('session', `${session.id.slice(0, 6)} installed ${app.package} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+      log('session', `${session.id.slice(0, 6)} installed ${app.package} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
 
-    this.setState(session, 'launching', `Opening ${app.name}`);
-    await this.useAngle(session);
-    if (gone()) return;
-    await this.launch(session, device);
-    if (gone()) return;
-    this.setState(session, 'running');
+      this.setState(session, 'launching', `Opening ${app.name}`);
+      // If Wi-Fi was coming up in parallel during APK install on a fresh phone, give it at most a short beat now.
+      if (device.netReady) await Promise.race([device.netReady, sleep(5000)]).catch(() => {});
+      if (gone()) return;
+      if (session.client) this.startStream(session);
+      await this.launch(session, device, { applyAngle: true });
+      if (gone()) return;
+      this.setState(session, 'running');
+      this.pool.finishPostLaunch(device);
+    } finally {
+      device.settingUp = false;
+      this.pool.maintain();
+    }
 
     // Keep a fresh screenshot of the app for the library.
     session.timers.shot = setTimeout(async () => {
@@ -295,18 +303,21 @@ class SessionManager {
     }, 9000);
   }
 
+  anglePrefix(session, device = session.device) {
+    const { app } = session;
+    if (!cfg.GUEST_ANGLE || !device || !SAFE_NAME.test(app.package) || device.anglePkg === app.package) return '';
+    const mode = cfg.emulatorMode;
+    if (mode.gpu === 'host' || String(mode.features || '').split(',').some((f) => f.trim() === '-Vulkan')) return '';
+    device.anglePkg = app.package;
+    return `settings put global angle_gl_driver_selection_pkgs '${app.package}'; settings put global angle_gl_driver_selection_values angle; `;
+  }
+
   // The app draws through ANGLE inside the phone (OpenGL ES turned into Vulkan) instead of through the emulator's
   // SwiftShader OpenGL ES library, whose generated code kept crashing phones while apps were drawing. Android's own
   // per-app setting; it applies from the app's next start. Measured: same start time, same picture.
   async useAngle(session) {
-    const { app, device } = session;
-    if (!cfg.GUEST_ANGLE || !device || !SAFE_NAME.test(app.package)) return;
-    // ANGLE here draws through Vulkan. Phones on the computer's graphics card run with Vulkan switched off
-    // (-feature -Vulkan) and draw fine with the card's own OpenGL ES: forcing ANGLE there makes every app close as
-    // soon as it opens.
-    const mode = cfg.emulatorMode;
-    if (mode.gpu === 'host' || String(mode.features || '').split(',').some((f) => f.trim() === '-Vulkan')) return;
-    await shell(device.serial, `settings put global angle_gl_driver_selection_pkgs '${app.package}'; settings put global angle_gl_driver_selection_values angle`, { timeout: 10000 }).catch(() => {});
+    const cmd = this.anglePrefix(session);
+    if (cmd && session.device) await shell(session.device.serial, cmd, { timeout: 10000 }).catch(() => {});
   }
 
   // Slim phones (Google's ATD image) have no home screen, only a black placeholder (EmptyHomeActivity). Home, or
@@ -333,15 +344,16 @@ class SessionManager {
     }, 900);
   }
 
-  async launch(session, device = session.device) {
+  async launch(session, device = session.device, { applyAngle = false } = {}) {
     const { app } = session;
     if (!device) return;
     if (!SAFE_NAME.test(app.package)) throw new Error('Invalid package name');
+    const prefix = applyAngle ? this.anglePrefix(session, device) : '';
     if (app.activity && SAFE_NAME.test(app.activity)) {
-      const out = await shell(device.serial, `am start -W -n '${app.package}/${app.activity}'`, { timeout: 60000 }).catch((e) => e.stdout || '');
+      const out = await shell(device.serial, `${prefix}am start -W -n '${app.package}/${app.activity}'`, { timeout: 60000 }).catch((e) => e.stdout || '');
       if (!/Error|Exception/.test(out)) return;
     }
-    const out = await shell(device.serial, `monkey -p '${app.package}' -c android.intent.category.LAUNCHER 1`, { timeout: 60000 }).catch((e) => e.stdout || '');
+    const out = await shell(device.serial, `${prefix}monkey -p '${app.package}' -c android.intent.category.LAUNCHER 1`, { timeout: 60000 }).catch((e) => e.stdout || '');
     if (/No activities found|monkey aborted/i.test(out)) throw new Error('This app has no screen that can be opened from the home screen.');
   }
 
@@ -732,7 +744,7 @@ class SessionManager {
     session.hidden = false;
     this.broadcast(session);
     if (session.login) this.broadcast(session, { type: 'login', state: 'working', id: session.login.id, label: session.login.label, step: session.login.step });
-    if (session.device) this.wake(session).then(() => session.client === ws && this.startStream(session));
+    if (session.device) this.wake(session).then(() => session.client === ws && session.state !== 'installing' && this.startStream(session));
 
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
@@ -793,7 +805,17 @@ class SessionManager {
   startStream(session) {
     if (session.stream || !session.device || !session.client) return;
     const ws = session.client;
-    const stream = new ScrcpyStream(session.device.serial, { maxSize: session.maxSize || cfg.MAX_SIZE });
+    const dev = session.device;
+    const stream = new ScrcpyStream(dev.serial, {
+      maxSize: session.maxSize || cfg.MAX_SIZE,
+      pushed: Boolean(dev.scrcpyPushed),
+      onPushed: () => {
+        dev.scrcpyPushed = true;
+      },
+      onPushReset: () => {
+        dev.scrcpyPushed = false;
+      },
+    });
     session.stream = stream;
     let dropping = false;
 

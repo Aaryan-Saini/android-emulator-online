@@ -15,7 +15,9 @@ const a11y = require('./a11y');
 const crashinfo = require('./crashinfo');
 
 const REGISTRY = path.join(cfg.DATA, 'devices.json');
+const PREFERRED_FILE = path.join(cfg.DATA, 'preferred-phone.json');
 const MB = 1024 * 1024;
+const MAX_CONCURRENT_BOOTS = os.cpus().length >= 12 ? 2 : 1;
 // Android's own connectivity check (a 204, a few bytes): proves DNS and the connection out both work.
 const INTERNET_PROBE = `printf 'GET /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | timeout 2 nc connectivitycheck.gstatic.com 80 2>/dev/null | head -1`;
 // crashes.log: every phone crash with what is known about it.
@@ -57,6 +59,41 @@ class DevicePool extends EventEmitter {
     this.closed = false;
     this.reserved = new Set(); // slots whose old emulator is still being closed: no new phone there yet
     this.lastOnline = new Set(); // phones adb listed at the last look
+    this.spareAvd = this.loadPreferredAvd();
+  }
+
+  loadPreferredAvd() {
+    const valid = new Set(Object.values(cfg.PHONES));
+    const saved = readJson(PREFERRED_FILE, null);
+    if (saved && typeof saved.avd === 'string' && valid.has(saved.avd)) return saved.avd;
+    return cfg.AVD;
+  }
+
+  setPreferredAvd(avd) {
+    if (!avd || avd === this.spareAvd || !Object.values(cfg.PHONES).includes(avd)) return;
+    this.spareAvd = avd;
+    try {
+      fs.mkdirSync(cfg.DATA, { recursive: true });
+      writeFileSafe(PREFERRED_FILE, JSON.stringify({ avd }, null, 2));
+    } catch {}
+  }
+
+  avdTag(avd) {
+    this.tags = this.tags || {};
+    if (!(avd in this.tags)) {
+      let tag = '';
+      try {
+        const home = process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
+        const m = /^tag\.id\s*=\s*(.+)$/m.exec(fs.readFileSync(path.join(home, `${avd}.avd`, 'config.ini'), 'utf8'));
+        if (m) tag = m[1].trim();
+      } catch {}
+      this.tags[avd] = tag;
+    }
+    return this.tags[avd];
+  }
+
+  isAtd(avd) {
+    return /atd/i.test(this.avdTag(avd) || avd);
   }
 
   async start() {
@@ -76,18 +113,8 @@ class DevicePool extends EventEmitter {
         // A phone from before the restart is still running: take it over.
         const d = new Device(slot);
         Object.assign(d, { startedAt: prev.startedAt, state: prev.state, pid: prev.pid || null, qemuPid: prev.qemuPid || null, paused: Boolean(prev.paused), trimmed: Boolean(prev.trimmed), avd: prev.avd || 'handset-base', adopted: true });
+        if (this.isAtd(d.avd)) d.keepWifi = true;
         this.devices.push(d);
-        // A spare from an older emulator profile (e.g. before a graphics switch): replace it with a current one.
-        // Phones in use are kept until their session ends.
-        if (d.state === 'ready' && d.avd !== cfg.AVD) {
-          log('pool', `${serial} is a spare from profile ${d.avd}; replacing it with one from ${cfg.AVD}`);
-          this.destroy(d);
-          continue;
-        }
-        if (!d.paused) {
-          this.startHelper(d); // a paused phone restarts its helper when it is woken
-          this.isolate(d).catch(() => {});
-        }
         log('pool', `${serial} adopted (${d.state})`);
       } else if (online.has(serial) || running.has(cfg.BASE_PORT + slot * 2)) {
         // Left behind by a run that did not shut down cleanly (a frozen one too): close it properly, and before
@@ -98,11 +125,28 @@ class DevicePool extends EventEmitter {
         leftovers.push(this.kill(d));
       }
     }
+    if (!readJson(PREFERRED_FILE, null)) {
+      const busy = this.devices.find((d) => d.state === 'busy');
+      if (busy) this.setPreferredAvd(busy.avd);
+    }
+    for (const d of [...this.devices]) {
+      // A spare from an older or unused phone profile: replace it with the active profile.
+      if (d.state === 'ready' && d.avd !== this.spareAvd) {
+        log('pool', `${d.serial} is a spare from profile ${d.avd}; replacing it with one from ${this.spareAvd}`);
+        this.destroy(d);
+        continue;
+      }
+      if (!d.paused) {
+        this.startHelper(d); // a paused phone restarts its helper when it is woken
+        this.isolate(d).catch(() => {});
+        this.pushScrcpy(d);
+      }
+    }
     await Promise.all(leftovers);
     this.cleanTempFiles();
     this.watch();
     const limit = cfg.MAX_DEVICES ? `up to ${cfg.MAX_DEVICES} phones` : `as many phones as memory allows (${(os.freemem() / 1024 ** 3).toFixed(1)} GB free now; ${cfg.MEMORY_RESERVE_MB} MB kept for Windows)`;
-    log('pool', `ready: ${limit}, keeping ${cfg.WARM_DEVICES} warm (avd ${cfg.AVD}, snapshot ${cfg.SNAPSHOT})`);
+    log('pool', `ready: ${limit}, keeping ${cfg.WARM_DEVICES} warm (avd ${this.spareAvd}, snapshot ${cfg.SNAPSHOT})`);
     this.maintain();
   }
 
@@ -255,7 +299,9 @@ class DevicePool extends EventEmitter {
 
   acquire(session) {
     return new Promise((resolve, reject) => {
-      this.waiters.push({ session, resolve, reject, avd: cfg.avdFor(session.phone) });
+      const avd = cfg.avdFor(session.phone);
+      this.setPreferredAvd(avd);
+      this.waiters.push({ session, resolve, reject, avd });
       this.maintain();
     });
   }
@@ -307,6 +353,7 @@ class DevicePool extends EventEmitter {
       }
       this.waiters.splice(i, 1);
       device.state = 'busy';
+      device.settingUp = true; // hold off background spare boots until this session finishes installing/launching
       this.setPriority(device, 'PRIORITY_ABOVE_NORMAL');
       // A frozen spare wakes in ~1.5 s; hand it over once it answers.
       this.resume(device).then(() => waiter.resolve(device), () => waiter.resolve(device));
@@ -320,6 +367,9 @@ class DevicePool extends EventEmitter {
       }
       const wasBlocked = this.blocked;
       this.blocked = false;
+      // Avoid booting multiple snapshot emulators simultaneously on 6-core PCs (parallel boots thrash CPU/disk
+      // and can blow up 30s into 3+ minutes). Boot one at a time cleanly, highest demand first.
+      let booting = this.devices.filter((d) => d.state === 'booting').length;
       for (const avd of needed) {
         if (!this.roomFor(avd)) {
           // No room: an idle phone of another kind (a spare nobody asked for) makes way. When it is gone,
@@ -333,6 +383,8 @@ class DevicePool extends EventEmitter {
           }
           break;
         }
+        if (booting >= MAX_CONCURRENT_BOOTS) break;
+        booting++;
         this.boot(avd);
       }
       if (this.blocked) {
@@ -342,8 +394,18 @@ class DevicePool extends EventEmitter {
         this.retryTimer = setTimeout(() => this.maintain(), 5000);
       }
       if (!this.waiters.length) {
-        const spares = this.devices.filter((d) => (d.state === 'booting' || d.state === 'ready') && d.avd === cfg.AVD).length;
-        for (let need = cfg.WARM_DEVICES - spares; need > 0 && this.roomFor(cfg.AVD); need--) this.boot(cfg.AVD);
+        const spares = this.devices.filter((d) => (d.state === 'booting' || d.state === 'ready') && d.avd === this.spareAvd).length;
+        const appSettingUp = this.devices.some((d) => d.state === 'busy' && d.settingUp);
+        if (cfg.WARM_DEVICES - spares > 0 && appSettingUp) {
+          // Let an opening app finish its APK install and launch at full CPU/disk speed before warming the next spare.
+          clearTimeout(this.spareTimer);
+          this.spareTimer = setTimeout(() => this.maintain(), 1200);
+        } else {
+          for (let need = cfg.WARM_DEVICES - spares; need > 0 && booting < MAX_CONCURRENT_BOOTS && this.roomFor(this.spareAvd); need--) {
+            booting++;
+            this.boot(this.spareAvd);
+          }
+        }
       }
     }
     // Idle phones nobody needs (too many spares, or a spare of another kind): shut them down, they only use
@@ -351,7 +413,7 @@ class DevicePool extends EventEmitter {
     let keep = Math.max(0, cfg.WARM_DEVICES);
     for (const d of this.devices.filter((x) => x.state === 'ready')) {
       if (this.waiters.some((w) => w.avd === d.avd)) continue;
-      if (d.avd === cfg.AVD && keep-- > 0) continue;
+      if (d.avd === this.spareAvd && keep-- > 0) continue;
       log('pool', `${d.serial} is a spare phone nobody needs; shutting it down`);
       this.destroy(d);
     }
@@ -403,11 +465,9 @@ class DevicePool extends EventEmitter {
     if (!device.a11y || !device.a11y.ready) this.startHelper(device, true); // its helper may have stopped while frozen
     await this.mobileDataOnly(device); // a phone frozen before this setting still has Wi-Fi, which is about to drop
     // A phone that lives on Wi-Fi (no mobile data): its Wi-Fi drops ~10 s after a wake-up (measured), so reconnect it
-    // now, before it is handed over, rather than letting the app go offline a moment later.
-    if (device.keepWifi) await shell(device.serial, 'svc wifi disable; sleep 1; svc wifi enable', { timeout: 10000 }).catch(() => {});
-    // Don't hand the phone over until its internet works, so the app's first request does not fail.
-    const net = await this.waitForInternet(device);
-    log('pool', `${device.serial} resumed${net}`);
+    // right away and verify internet in parallel with app installation rather than blocking handover for seconds.
+    if (device.keepWifi) await shell(device.serial, 'svc wifi disable; sleep 0.5; svc wifi enable', { timeout: 10000 }).catch(() => {});
+    device.netReady = this.waitForInternet(device, 12000, { kickAfterMs: 4000 }).then((net) => log('pool', `${device.serial} resumed${net}`));
     this.pinCores();
     this.save();
   }
@@ -417,9 +477,14 @@ class DevicePool extends EventEmitter {
   // (switching it off there left apps saying "You're offline"); such phones keep Wi-Fi, switched on.
   async mobileDataOnly(device) {
     if (cfg.PHONE_WIFI || device.wifiOff || device.keepWifi) return;
+    if (this.isAtd(device.avd)) {
+      device.keepWifi = true;
+      await shell(device.serial, 'svc wifi enable', { timeout: 10000 }).catch(() => {});
+      return;
+    }
     let cellular = 0;
-    for (let i = 0; i < 5 && !cellular; i++) {
-      if (i) await sleep(1000);
+    for (let i = 0; i < 4 && !cellular; i++) {
+      if (i) await sleep(600);
       const out = await shell(device.serial, "dumpsys connectivity | grep 'NetworkAgentInfo{' | grep -c 'Transports: CELLULAR'", { timeout: 10000 }).catch(() => '');
       cellular = Number(out.trim()) || 0;
     }
@@ -466,16 +531,17 @@ class DevicePool extends EventEmitter {
     if (device.keepWifi) budgetMs = Math.max(budgetMs, 12000); // Wi-Fi takes ~5 s to connect
     const t0 = Date.now();
     const probe = INTERNET_PROBE;
-    let kicked = false;
+    let kicks = 0;
     for (let i = 0; Date.now() - t0 < budgetMs; i++) {
       const out = await shell(device.serial, probe, { timeout: 4000 }).catch(() => '');
       if (/ 204\b/.test(out)) return i ? `, internet back after ${((Date.now() - t0) / 1000).toFixed(1)}s` : '';
-      // Still offline: reconnect. A phone that lives on Wi-Fi gets its Wi-Fi switched off and on again.
-      if (!kicked && i >= 1 && Date.now() - t0 >= kickAfterMs) {
-        kicked = true;
-        await shell(device.serial, device.keepWifi ? 'svc wifi disable; sleep 1; svc wifi enable' : cfg.PHONE_WIFI ? 'svc wifi enable; svc data enable' : 'svc data enable', { timeout: 8000 }).catch(() => {});
+      // Still offline: reconnect. A phone that lives on Wi-Fi gets its Wi-Fi switched off and on again (re-kicking once later if boot was busy).
+      const elapsed = Date.now() - t0;
+      if (i >= 1 && ((kicks === 0 && elapsed >= kickAfterMs) || (kicks === 1 && elapsed >= Math.max(9000, kickAfterMs + 7500)))) {
+        kicks++;
+        await shell(device.serial, device.keepWifi ? 'svc wifi disable; sleep 0.5; svc wifi enable' : cfg.PHONE_WIFI ? 'svc wifi enable; svc data enable' : 'svc data enable', { timeout: 8000 }).catch(() => {});
       }
-      await sleep(400);
+      await sleep(300);
     }
     return ', but its internet is not working yet (is this PC online?)';
   }
@@ -596,6 +662,15 @@ class DevicePool extends EventEmitter {
     this.spawnEmulator(args)
       .then((pid) => {
         device.pid = pid;
+        setTimeout(() => {
+          if (this.devices.includes(device) && !device.qemuPid && device.state !== 'stopping') {
+            this.findQemu(device).then((qp) => {
+              if (qp) device.qemuPid = qp;
+              if (device.state === 'busy') this.setPriority(device, 'PRIORITY_ABOVE_NORMAL');
+              this.pinCores();
+            }).catch(() => {});
+          }
+        }, 1500);
         return this.waitForBoot(device);
       })
       .catch((err) => {
@@ -618,59 +693,102 @@ class DevicePool extends EventEmitter {
       if (!alive(device.pid)) throw new Error('emulator exited');
       const out = await shell(device.serial, 'getprop sys.boot_completed', { timeout: 5000 }).catch(() => '');
       if (out.trim() === '1') break;
-      await sleep(500);
+      await sleep(250);
     }
     if (Date.now() >= deadline) throw new Error('timed out');
     // Root lets Android Emulator Online save and restore app sign-ins. adbd restarts, so do it before anything connects.
     await adb(device.serial, ['root'], { timeout: 20000 }).catch(() => {});
     await adb(device.serial, ['wait-for-device'], { timeout: 30000 }).catch(() => {});
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 30; i++) {
       if ((await shell(device.serial, 'id -u', { timeout: 5000 }).catch(() => '')).trim()) break;
-      await sleep(250);
+      await sleep(100);
     }
-    // Make sure the screen is on, unlocked and upright before anyone sees it.
+    const atd = this.isAtd(device.avd);
+    if (atd) device.keepWifi = true;
+    // Make sure the screen is on, unlocked and upright before anyone sees it, and enable Wi-Fi right away on ATD.
     await shell(
       device.serial,
-      'input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; settings put system accelerometer_rotation 0; settings put system user_rotation 0; input keyevent KEYCODE_HOME',
+      [
+        'input keyevent KEYCODE_WAKEUP',
+        'wm dismiss-keyguard',
+        'settings put system accelerometer_rotation 0',
+        'settings put system user_rotation 0',
+        'input keyevent KEYCODE_HOME',
+        ...(atd && !cfg.PHONE_WIFI ? ['svc wifi enable'] : []),
+      ].join('; '),
       { timeout: 10000 },
     ).catch(() => {});
-    await this.mobileDataOnly(device);
-    await this.addTestMedia(device).catch(() => {});
-    await this.stripExtras(device);
-    await this.isolate(device);
-    // A phone online through Wi-Fi (Light phones) connects a few seconds after boot. It is often handed over the moment
-    // it is ready, so wait: an app opened before that fails its first requests (seen 2026-11-28: the app's start-up
-    // settings and fonts failed with "Failed host lookup").
-    if (device.keepWifi && device.state === 'booting') {
-      const t0 = Date.now();
-      const net = await this.waitForInternet(device, 20000, { kickAfterMs: 10000 });
-      const secs = ((Date.now() - t0) / 1000).toFixed(1);
-      log('pool', `${device.serial} Wi-Fi ${/not working/.test(net) ? `still not working after ${secs}s; handing it over anyway` : `online in ${secs}s`}`);
+    await Promise.all([
+      this.mobileDataOnly(device),
+      atd ? Promise.resolve() : this.stripExtras(device),
+      this.isolate(device),
+    ]);
+    if (device.state !== 'booting') return;
+    if (!device.qemuPid) {
+      this.findQemu(device).then((qp) => {
+        if (qp) device.qemuPid = qp;
+        this.setPriority(device, device.state === 'busy' ? 'PRIORITY_ABOVE_NORMAL' : 'PRIORITY_BELOW_NORMAL');
+        this.pinCores();
+      }).catch(() => {});
     }
-    if (device.state !== 'booting') return;
-    device.qemuPid = await this.findQemu(device);
-    if (device.state !== 'booting') return;
+    // Start Wi-Fi check + toggle in the background so sessions can install the APK in parallel instead of waiting
+    // 15-20 s for Wi-Fi first; sessions await netReady right before opening the app.
+    if (device.keepWifi) {
+      const tw = Date.now();
+      device.netReady = this.waitForInternet(device, 20000, { kickAfterMs: 1200 }).then((net) => {
+        const secs = ((Date.now() - tw) / 1000).toFixed(1);
+        log('pool', `${device.serial} Wi-Fi ${/not working/.test(net) ? `still not working after ${secs}s; handing it over anyway` : `online in ${secs}s`}`);
+      });
+    }
     device.state = 'ready';
     this.setPriority(device, 'PRIORITY_BELOW_NORMAL');
     this.failures = 0;
     log('pool', `${device.serial} ready in ${((Date.now() - device.startedAt) / 1000).toFixed(1)}s`);
-    const helper = this.startHelper(device);
-    this.maintain(); // may hand it to someone who is waiting right now
-    // Nobody took it: it is the spare. Freeze it (0% CPU, memory back to Windows) once its helper is up.
-    if (cfg.FREEZE_SPARE && device.state === 'ready') {
-      device.freezing = Promise.race([helper || Promise.resolve(), sleep(40000)])
-        .then(() => (device.state === 'ready' ? this.pause(device, { trim: true }) : null))
-        .finally(() => (device.freezing = null));
+    this.maintain(); // hands it right away to anyone waiting, or keeps it as a spare
+    // Idle spare: finish pushing media, scrcpy-server and the fast-login helper while nobody is waiting.
+    // Phones grabbed immediately by a session run finishPostLaunch() after the app opens so APK install runs uncontested.
+    if (device.state === 'ready') {
+      this.pushScrcpy(device);
+      this.addTestMedia(device).catch(() => {});
+      const helper = this.startHelper(device);
+      if (cfg.FREEZE_SPARE) {
+        device.freezing = Promise.race([Promise.all([helper, device.netReady].filter(Boolean)), sleep(40000)])
+          .then(() => (device.state === 'ready' ? this.pause(device, { trim: true }) : null))
+          .finally(() => (device.freezing = null));
+      }
     }
+  }
+
+  pushScrcpy(device) {
+    if (device.scrcpyPushed || device.scrcpyPushing || !cfg.SCRCPY_SERVER) return null;
+    device.scrcpyPushing = adb(device.serial, ['push', cfg.SCRCPY_SERVER, '/data/local/tmp/scrcpy-server.jar'], { timeout: 30000 })
+      .then(() => {
+        device.scrcpyPushed = true;
+      })
+      .catch(() => {})
+      .finally(() => {
+        device.scrcpyPushing = null;
+      });
+    return device.scrcpyPushing;
+  }
+
+  finishPostLaunch(device) {
+    if (!device || device.state === 'stopping') return;
+    if (!device.mediaAdded) {
+      device.mediaAdded = true;
+      this.addTestMedia(device).catch(() => {});
+    }
+    this.startHelper(device);
   }
 
   // Test photos (vendor/test-media) in the phone's camera roll, so apps that ask for a photo have something to pick.
   async addTestMedia(device) {
+    device.mediaAdded = true;
     const dir = path.join(cfg.ROOT, 'vendor', 'test-media');
     const files = fs.readdirSync(dir).filter((f) => /\.(jpe?g|png)$/i.test(f));
     if (!files.length) return;
     await shell(device.serial, 'mkdir -p /sdcard/DCIM/Camera', { timeout: 10000 });
-    for (const f of files) await adb(device.serial, ['push', path.join(dir, f), `/sdcard/DCIM/Camera/${f}`], { timeout: 30000 });
+    await Promise.all(files.map((f) => adb(device.serial, ['push', path.join(dir, f), `/sdcard/DCIM/Camera/${f}`], { timeout: 30000 })));
     await shell(device.serial, files.map((f) => `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///sdcard/DCIM/Camera/${f}' >/dev/null`).join('; '), { timeout: 20000 });
   }
 
@@ -745,8 +863,8 @@ class DevicePool extends EventEmitter {
       if (qemu) device.qemuPid = device.qemuPid || qemu.pid;
       if (procs.length) await this.winProcess(device, ['resume']).catch(() => {}); // harmless if it was not frozen
       await adb(device.serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {});
-      for (let i = 0; i < 20 && procs.length; i++) {
-        await sleep(500);
+      for (let i = 0; i < 65 && procs.length; i++) {
+        await sleep(150);
         procs = procs.filter((p) => pidAlive(p.pid));
       }
       for (const p of procs) {

@@ -30,10 +30,13 @@ const MSG = {
 };
 
 class ScrcpyStream extends EventEmitter {
-  constructor(serial, { maxSize = cfg.MAX_SIZE } = {}) {
+  constructor(serial, { maxSize = cfg.MAX_SIZE, pushed = false, onPushed = null, onPushReset = null } = {}) {
     super();
     this.serial = serial;
     this.maxSize = maxSize;
+    this.pushed = pushed;
+    this.onPushed = onPushed;
+    this.onPushReset = onPushReset;
     this.size = null;
     this.stopped = false;
     this.clipSeq = 1n;
@@ -41,7 +44,11 @@ class ScrcpyStream extends EventEmitter {
 
   async start() {
     const scid = (Math.floor(Math.random() * 0x7fffffff) >>> 0).toString(16).padStart(8, '0');
-    await adb(this.serial, ['push', cfg.SCRCPY_SERVER, REMOTE_JAR], { timeout: 30000 });
+    if (!this.pushed) {
+      await adb(this.serial, ['push', cfg.SCRCPY_SERVER, REMOTE_JAR], { timeout: 30000 });
+      this.pushed = true;
+      if (this.onPushed) this.onPushed();
+    }
     this.port = await freePort();
     await adb(this.serial, ['forward', `tcp:${this.port}`, `localabstract:scrcpy_${scid}`]);
     const opts = [
@@ -68,7 +75,10 @@ class ScrcpyStream extends EventEmitter {
     };
     this.proc.stdout.on('data', onLog);
     this.proc.stderr.on('data', onLog);
-    this.proc.on('exit', () => this.close('server exited'));
+    this.proc.on('exit', () => {
+      if (!this.video && this.onPushReset) this.onPushReset();
+      this.close('server exited');
+    });
 
     // The forwarded port accepts connections before the server listens; the dummy byte proves it is really there.
     const deadline = Date.now() + 15000;
@@ -87,7 +97,7 @@ class ScrcpyStream extends EventEmitter {
         }
         sock.destroy();
       }
-      await sleep(100);
+      await sleep(40);
     }
     if (!this.video) {
       this.close('could not connect');

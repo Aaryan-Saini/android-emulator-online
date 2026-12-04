@@ -548,8 +548,20 @@
       parts.push(segmented('Orientation', [['portrait', 'Portrait'], ['landscape', 'Landscape']], orientNow(), (v) => chooseDisplay('orient', v)));
       parts.push(el('hr', { class: 'kind-sep' }));
       parts.push(action('New phone', 'This app on another phone, in a new tab', () => window.open(`${location.pathname}?new=1`, '_blank', 'noopener')));
-      // The left phone carries on with this one (its page closes and the new page picks it up); the right one is new.
-      if (displayPref.size !== 'tablet') parts.push(action('Two phones side by side', 'This phone and a new one, on one page', () => (location.href = `/duo/${appId}`)));
+      // The left phone carries on with this one cleanly via slot 1 storage (no extra phone booted); the right one is new.
+      if (displayPref.size !== 'tablet') {
+        parts.push(action('Two phones side by side', 'This phone and a new one, on one page', () => {
+          try {
+            if (sessionId) sessionStorage.setItem(`handset.session.${appId}.1`, sessionId);
+            sessionStorage.removeItem('handset.duo');
+          } catch {}
+          if (ws) {
+            ws.onclose = null;
+            ws.close();
+          }
+          location.href = `/duo/${appId}`;
+        }));
+      }
       parts.push(action('Copy link', 'Anyone who opens it gets their own phone', copyLink));
     }
     $('deviceMenu').replaceChildren(...parts);
@@ -1647,6 +1659,22 @@
   async function main() {
     layout();
     render();
+    if (!window.isSecureContext) {
+      return setState('unsupported', {
+        message: 'This page needs a secure connection',
+        sub: 'Browsers only decode video on HTTPS pages or on localhost. Open this page through an https:// address.',
+      });
+    }
+    if (!('VideoDecoder' in window)) {
+      return setState('unsupported', {
+        message: 'This browser cannot show the phone',
+        sub: 'Use a recent version of Chrome, Edge, Safari or Firefox.',
+      });
+    }
+    // Start acquiring the phone and warming the video decoder right away in parallel with fetching app metadata.
+    const videoP = video.init();
+    const sessionP = sessionWithRetry();
+    sessionP.catch(() => {});
     try {
       ({ app } = await api(`/api/apps/${appId}`));
     } catch {
@@ -1667,21 +1695,9 @@
     Handset.library.touch(appId);
     if (!embed) Handset.loadLibrary().then((apps) => Handset.renderLibrary(apps, $('apps'), $('library'), { current: appId }));
 
-    if (!window.isSecureContext) {
-      return setState('unsupported', {
-        message: 'This page needs a secure connection',
-        sub: 'Browsers only decode video on HTTPS pages or on localhost. Open this page through an https:// address.',
-      });
-    }
-    if (!('VideoDecoder' in window)) {
-      return setState('unsupported', {
-        message: 'This browser cannot show the phone',
-        sub: 'Use a recent version of Chrome, Edge, Safari or Firefox.',
-      });
-    }
-    await video.init();
+    await videoP;
     try {
-      sessionId = await sessionWithRetry();
+      sessionId = await sessionP;
     } catch (e) {
       return setState('ended', { message: e.message, error: true });
     }
