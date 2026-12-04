@@ -7,10 +7,12 @@
 // The port: the configured one (PORT, 3000 by default) when it is free. If another program already uses it, the next
 // free port is taken instead, and remembered in data/live.json so status, stop and the next start find it.
 const fs = require('fs');
+const os = require('os');
 const net = require('net');
 const path = require('path');
 const http = require('http');
-const { spawn, execFileSync } = require('child_process');
+const { spawn, spawnSync, execFileSync } = require('child_process');
+process.env.HANDSET_ALLOW_NO_SDK = '1';
 const cfg = require('../server/config');
 const { adb } = require('../server/adb');
 
@@ -115,12 +117,19 @@ function serverProcessRunning() {
 }
 
 async function phones() {
+  if (!cfg.ADB || !fs.existsSync(cfg.ADB)) return 0;
   const out = (await adb(null, ['devices'], { timeout: 5000 }).catch(() => ({ stdout: '' }))).stdout || '';
   const last = cfg.BASE_PORT + 2 * cfg.MAX_SLOTS;
   return out.split('\n').filter((l) => {
     const m = /^emulator-(\d+)\s+device/.exec(l.trim());
     return m && +m[1] >= cfg.BASE_PORT && +m[1] < last;
   }).length;
+}
+
+function hasSetup() {
+  if (!fs.existsSync(cfg.EMULATOR_FILE)) return false;
+  const avdHome = process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
+  return fs.existsSync(path.join(avdHome, `${cfg.AVD}.avd`, 'snapshots', cfg.SNAPSHOT));
 }
 
 function openBrowser(port) {
@@ -158,6 +167,14 @@ async function start() {
       if (i % 4 === 3) process.stdout.write('.');
     }
     return failed('\nIt is running but does not answer. Open its window to see why, or run "npm run live -- stop" and start it again.');
+  }
+  if (!cfg.SDK) {
+    return failed('Android SDK not found. Install Android Studio (with platform-tools, emulator, build-tools and an Android 15 system image) or set ANDROID_HOME, then open this again.');
+  }
+  if (!hasSetup()) {
+    console.log('First-time setup has not finished yet. Running setup now (once)...');
+    const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'setup.js'), '--no-shortcut'], { cwd: ROOT, stdio: 'inherit' });
+    if (r.status !== 0) return failed('\nSetup did not finish. Fix the issue above and open Android Emulator Online again.');
   }
   const port = await pickPort();
   if (!port) return failed(`Ports ${cfg.PORT} to ${cfg.PORT + 99} are all in use by other programs. Close one, or set another PORT.`);

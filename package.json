@@ -23,6 +23,7 @@
   },
   "main": "server/index.js",
   "scripts": {
+    "postinstall": "node scripts/shortcut.js --auto",
     "setup": "node scripts/setup.js",
     "start": "node scripts/run.js",
     "live": "node scripts/live.js",

@@ -11,6 +11,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+process.env.HANDSET_ALLOW_NO_SDK = '1';
 const cfg = require('../server/config');
 const { adb, shell } = require('../server/adb');
 const { run, sleep } = require('../server/util');
@@ -98,15 +99,57 @@ async function addLightPhone() {
   console.log(code === 0 ? 'The Phone menu now offers a Standard and a Light phone.' : 'The Light phone could not be built (details above); the Standard phone works as before.');
 }
 
-// When setup finishes, a desktop shortcut that starts it (scripts/shortcut.js), unless --no-shortcut or on a CI machine.
+// When setup finishes (or right after SDK checks pass), put a desktop shortcut in place unless --no-shortcut or CI.
+let shortcutDone = false;
 function addShortcut() {
-  if (args.includes('--no-shortcut') || process.env.CI) return;
+  if (shortcutDone || args.includes('--no-shortcut') || process.env.CI) return;
+  shortcutDone = true;
   try {
     const where = require('./shortcut').makeShortcut();
     console.log(`Desktop shortcut: ${where}. Open it to start Android Emulator Online.`);
   } catch (e) {
     console.log(`(No desktop shortcut: ${e.message}. You can still start it with: npm run live)`);
   }
+}
+
+function readAvdMeta(name) {
+  const dir = path.join(AVD_HOME, `${name}.avd`);
+  if (!fs.existsSync(path.join(dir, 'snapshots', cfg.SNAPSHOT))) return null;
+  try {
+    const ini = Object.fromEntries(
+      fs.readFileSync(path.join(dir, 'config.ini'), 'utf8')
+        .split(/\r?\n/)
+        .filter((l) => l.includes('='))
+        .map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
+    );
+    const gpu = ini['hw.gpu.mode'] || 'swiftshader_indirect';
+    return {
+      name,
+      gpu,
+      window: gpu === 'host' ? 'hidden' : 'none',
+      features: gpu === 'host' ? '-Vulkan' : '',
+      lcd: {
+        w: Number(ini['hw.lcd.width']) || SOFTWARE_SCREEN.w,
+        h: Number(ini['hw.lcd.height']) || SOFTWARE_SCREEN.h,
+        dpi: Number(ini['hw.lcd.density']) || SOFTWARE_SCREEN.dpi,
+      },
+    };
+  } catch {
+    return null;
+  }
+}
+
+function adoptExistingAvds() {
+  if (force || gpuArg || AS_KIND || args.includes('--avd=') || fs.existsSync(cfg.EMULATOR_FILE)) return null;
+  const std = ['handset-base', 'handset-3g3c'].map(readAvdMeta).find(Boolean);
+  if (!std) return null;
+  const light = [LIGHT_AVD, 'handset-atd'].map(readAvdMeta).find(Boolean);
+  const next = { avd: std.name, gpu: std.gpu, window: std.window, features: std.features, lcd: std.lcd };
+  if (light) next.phones = { standard: std.name, light: light.name };
+  fs.mkdirSync(path.dirname(cfg.EMULATOR_FILE), { recursive: true });
+  fs.writeFileSync(cfg.EMULATOR_FILE, JSON.stringify(next, null, 2));
+  console.log(`Reusing existing emulator profile "${std.name}"${light ? ` and "${light.name}"` : ''} (with snapshot "${cfg.SNAPSHOT}"). Use --force to rebuild.`);
+  return { std, light };
 }
 const screenArg = (args.find((a) => a.startsWith('--screen=')) || '').slice(9).match(/^(\d+)x(\d+)@(\d+)$/);
 if (screenArg) for (const m of Object.values(MODES)) m.lcd = { w: Number(screenArg[1]), h: Number(screenArg[2]), dpi: Number(screenArg[3]) };
@@ -216,13 +259,14 @@ async function bootOnce(mode) {
     if (Date.now() - t0 > 5 * 60000) return { ok: false, why: 'it did not finish booting within 5 minutes', proc, state };
     const v = await shell(serial, 'getprop sys.boot_completed', { timeout: 5000 }).catch(() => '');
     if (v.trim() === '1') break;
-    await sleep(2000);
+    await sleep(1000);
   }
-  console.log(`Booted in ${Math.round((Date.now() - t0) / 1000)}s. Letting it settle and checking stability…`);
-  // Exercise the graphics for a bit: a mode that crashes under load is no use.
-  for (let i = 0; i < 6 && !state.exited; i++) {
-    await shell(serial, 'am start -a android.settings.SETTINGS >/dev/null; input swipe 540 1800 540 400 120; input swipe 540 400 540 1800 120; input keyevent KEYCODE_HOME', { timeout: 20000 }).catch(() => {});
-    await sleep(5000);
+  console.log(`Booted in ${Math.round((Date.now() - t0) / 1000)}s. Checking renderer…`);
+  // Software graphics (swiftshader) needs no long stress loop; --gpu=host and swangle get a brief check under load.
+  const checks = mode.gpu === 'swiftshader_indirect' ? 0 : 3;
+  for (let i = 0; i < checks && !state.exited; i++) {
+    await shell(serial, 'am start -a android.settings.SETTINGS >/dev/null; input swipe 230 800 230 220 120; input keyevent KEYCODE_HOME', { timeout: 20000 }).catch(() => {});
+    await sleep(3000);
   }
   if (state.exited) return { ok: false, why: 'the emulator crashed under load' };
   const gles = await shell(serial, "dumpsys SurfaceFlinger | grep -m1 'GLES:'", { timeout: 10000 }).catch(() => '');
@@ -257,12 +301,20 @@ function registerKind() {
 }
 
 async function main() {
+  if (!cfg.SDK) throw new Error('Android SDK not found. Set ANDROID_HOME or install it via Android Studio.');
   console.log(`Android SDK: ${cfg.SDK}`);
   for (const [name, p] of [['adb', cfg.ADB], ['emulator', cfg.EMULATOR], ['aapt2', cfg.AAPT2], ['scrcpy-server', cfg.SCRCPY_SERVER]]) {
     if (!p || !fs.existsSync(p)) throw new Error(`${name} not found${p ? ` at ${p}` : ''}. Install it with the Android SDK Manager.`);
   }
+  if (!noSwitch && !AS_KIND) addShortcut(); // create shortcut early so an interrupted setup still leaves one on desktop
   const accel = await run(cfg.EMULATOR, ['-accel-check'], { timeout: 30000 }).then((r) => r.stdout, (e) => e.stdout || '');
   if (!/is installed and usable|accel:\s*0/i.test(accel)) console.warn('Warning: hardware acceleration may be unavailable. Phones will be very slow.\n', accel.trim());
+
+  const reused = adoptExistingAvds();
+  if (reused) {
+    if (!reused.light) await addLightPhone();
+    return;
+  }
 
   const hasSnapshot = fs.existsSync(path.join(avdDir, 'snapshots', cfg.SNAPSHOT));
   if (hasSnapshot && fs.existsSync(cfg.EMULATOR_FILE) && !force) {
@@ -274,8 +326,17 @@ async function main() {
     }
     return;
   }
-  const img = imageFromConfig() || pickSystemImage();
-  if (!img) throw new Error('No suitable system image found (API 30+, Google APIs). Install one, e.g.:\n  sdkmanager "system-images;android-35;google_apis;x86_64"');
+  let img = imageFromConfig() || pickSystemImage();
+  if (!img) {
+    const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
+    const pkg = `system-images;android-35;google_apis;${abi}`;
+    const tool = findSdkManager();
+    if (tool) {
+      console.log('Downloading the Android 15 system image (once)…');
+      if (await sdkInstall(tool, pkg)) img = pickSystemImage();
+    }
+    if (!img) throw new Error(`No suitable system image found (API 30+, Google APIs). Install one, e.g.:\n  sdkmanager "${pkg}"`);
+  }
   console.log(`System image: ${img.api}/${img.tag}/${img.abi}`);
 
   // Software graphics unless asked: the mode every measurement and fix here was made with, and it needs no graphics
@@ -310,7 +371,7 @@ async function main() {
     'input keyevent KEYCODE_WAKEUP',
     'input keyevent KEYCODE_HOME',
   ].join('; '), { timeout: 30000 }).catch(() => {});
-  await sleep(15000);
+  await sleep(3000);
 
   console.log(`Saving snapshot "${cfg.SNAPSHOT}"…`);
   const saved = await adb(serial, ['emu', 'avd', 'snapshot', 'save', cfg.SNAPSHOT], { timeout: 180000 });

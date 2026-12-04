@@ -41,7 +41,7 @@ function findAapt2(sdk) {
 }
 
 const SDK = env('ANDROID_SDK', findSdk());
-if (!SDK) {
+if (!SDK && !process.env.HANDSET_ALLOW_NO_SDK) {
   console.error('Android SDK not found. Set ANDROID_HOME to your SDK folder.');
   process.exit(1);
 }
@@ -87,9 +87,9 @@ module.exports = {
   HOST: env('HOST', '127.0.0.1'),
 
   SDK,
-  ADB: path.join(SDK, 'platform-tools', exe('adb')),
-  EMULATOR: path.join(SDK, 'emulator', exe('emulator')),
-  AAPT2: env('AAPT2', findAapt2(SDK)),
+  ADB: SDK ? path.join(SDK, 'platform-tools', exe('adb')) : null,
+  EMULATOR: SDK ? path.join(SDK, 'emulator', exe('emulator')) : null,
+  AAPT2: SDK ? env('AAPT2', findAapt2(SDK)) : null,
 
   SCRCPY_SERVER: env('SCRCPY_SERVER', path.join(ROOT, 'vendor', 'scrcpy-server-v5.0.1')),
   SCRCPY_VERSION: env('SCRCPY_VERSION', '5.0.1'),

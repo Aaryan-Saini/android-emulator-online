@@ -1,6 +1,6 @@
 // Puts an "Android Emulator Online" shortcut on the desktop. Opening it starts the server (if it isn't already running)
 // and opens it in the browser.   npm run shortcut
-// `npm run setup` also makes it when it finishes (skip with --no-shortcut), so a fresh clone gets it without asking.
+// Also runs automatically after `npm install` (and early in `npm run setup`, skip with --no-shortcut).
 //   Windows: Desktop\Android Emulator Online.lnk
 //   macOS:   ~/Desktop/Android Emulator Online.command (opens Terminal briefly)
 //   Linux:   an app-menu entry, plus a launcher on the desktop when there is one
@@ -15,6 +15,9 @@ const LIVE = path.join(ROOT, 'scripts', 'live.js');
 
 function windows() {
   const ps = `$desktop = [Environment]::GetFolderPath('Desktop')
+if (-not $desktop) { $desktop = [Environment]::GetFolderPath('DesktopDirectory') }
+if (-not $desktop -and $env:USERPROFILE) { $desktop = Join-Path $env:USERPROFILE 'Desktop' }
+if (-not (Test-Path -LiteralPath $desktop)) { New-Item -ItemType Directory -Path $desktop -Force | Out-Null }
 $file = Join-Path $desktop 'Android Emulator Online.lnk'
 $s = (New-Object -ComObject WScript.Shell).CreateShortcut($file)
 $s.TargetPath = $env:AEO_NODE
@@ -93,6 +96,8 @@ function makeShortcut() {
 module.exports = { makeShortcut };
 
 if (require.main === module) {
+  const auto = process.argv.includes('--auto');
+  if (auto && process.env.CI) process.exit(0);
   try {
     console.log(`Made ${makeShortcut()}. Open it to start ${NAME}.`);
   } catch (e) {
