@@ -6,14 +6,17 @@
 
 **Run any Android app (APK) in your browser, on a real Android phone.**
 
-Upload an APK, get a link, and anyone who opens it can tap, swipe and type on a fresh Android 15 phone in their browser.<br>
-Free and self-hosted: it runs on your own computer, with one-click test accounts for every role in your app.
+Drop an APK on the page and use it on a fresh Android 15 phone right in your browser: tap, swipe, type, sign in as any role with one click.<br>
+Free and self-hosted. It runs on your own computer, and you can share it with others when you want to.
 
-[Quick start](#quick-start) · [Features](#features) · [How it compares](#how-it-compares) · [FAQ](#faq)
+[Quick start](#quick-start) · [Features](#features) · [How it compares](#how-it-compares) · [Using it](#using-it) · [FAQ](#faq)
 
 <br>
 
-<img src="docs/screenshot-player.png" alt="An Android phone running in the browser, showing a photo in a gallery app, with a list of test accounts to sign in as on the left and phone controls on the right" width="100%">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/phone-dark.webp">
+  <img src="docs/phone-light.webp" alt="An Android phone running in the browser, showing a photo in a gallery app, with test accounts to sign in as on the left and the phone's buttons on the right" width="100%">
+</picture>
 
 </div>
 
@@ -21,44 +24,65 @@ Free and self-hosted: it runs on your own computer, with one-click test accounts
 
 ## Why
 
-Getting someone to try an Android app is clumsy. You send an APK they have to sideload, ask them to install Android Studio, or pay a cloud service by the minute. Android Emulator Online turns one computer into a small device lab instead: upload the app once, share a link, and every person who opens it gets their own phone, wiped clean when they leave.
+Trying an Android app is clumsy. You sideload an APK onto a phone you have to find, install Android Studio, or pay a cloud service by the minute. Android Emulator Online turns your computer into a small device lab: drop the app on the page, and it opens on a real Android phone in your browser, with a clean phone every time and every test login one click away.
 
 ## Features
 
 ### Feels like a real phone
 
 - Real Android 15 on a Pixel 7 screen. Tap, swipe, fling, long-press and pinch, with Android's own gestures.
-- Smooth scrolling with a mouse wheel or trackpad. The wheel drives a virtual finger instead of jumping in steps, and frames are shown at an even pace.
-- Type on your keyboard. Copy and paste works in both directions between your computer and the phone.
+- Smooth scrolling with a mouse wheel or trackpad: the wheel drives a virtual finger instead of jumping in steps, and frames are shown at an even pace.
+- Type on your keyboard in any layout, including characters made with AltGr (`@`, `€`, `{`). Copy and paste works both ways between your computer and the phone.
 - Rotate, take full-resolution screenshots, restart or clear the app, go full screen.
 
 ### Built for testing apps with several roles
 
-- **One-click test accounts.** Save a login for each role (Admin, Front desk, Guest…), then switch between them with one click. Visitors never see the passwords.
-- **Automatic sign-in.** It signs the app out, reopens it, taps through intro and permission screens, fills the sign-in form and presses the app's own button. If the app shows an error, you see it.
+- **One-click test accounts.** Save a login for each role (Admin, Front desk, Guest…) and switch between them with one click.
+- **Automatic sign-in.** It signs the app out, reopens it, taps through intro and permission screens, fills the sign-in form and presses the app's own button. It only types into a real sign-in form, checks every value before pressing anything, and **Stop** halts it at once.
 - **Fast switching.** After the first sign-in, switching back to an account restores it in about 4 seconds.
+- **Two phones side by side** on one page, each with its own account: test a customer and an admin talking to each other.
 - Drag accounts to reorder them, and export or import them as a file.
 
-### Easy to share
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/two-phones-dark.webp">
+    <img src="docs/two-phones-light.webp" alt="Two phones side by side on one page, each with its own app menu, phone menu and a close button in its corner" width="100%">
+  </picture>
+</p>
 
-- Every app gets a link. Each visitor gets a fresh phone with the app installed, and it is wiped when they leave.
-- Works in any modern browser on any device, from a cheap laptop to a phone: the visitor's device only shows a video.
+### Every screen in one menu
+
+- **Phone or tablet, portrait or landscape.** Tablet gives the phone a common 10-inch screen (800 × 1280), so apps show their tablet layout.
+- **Standard or Light phone.** A Light phone uses about 2.5 GB of memory instead of about 4 GB and opens apps faster.
+- **New phone** opens the app on another phone in a new tab; **Two phones side by side** puts a second phone next to this one.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/phone-menu-dark.webp">
+    <img src="docs/phone-menu-light.webp" alt="The Phone menu: kind of phone (Standard or Light), screen (Phone or Tablet, Portrait or Landscape), New phone, Two phones side by side and Copy link" width="440">
+  </picture>
+</p>
+
+### A calm page around the phone
+
+- **Light and dark mode**, following your system until you pick one with the switch in the header.
+- **The background takes on your app's colour**, read from its icon: a teal app gets a teal glow, a red app a red one.
+- **Four colour palettes** to choose from (see [Colours](#colours)).
+- The phone glides from the home page into its own page when you open an app.
+- **Light on your computer.** Nothing on the page moves while a phone is streaming: no animations, no blur over the video, and the home page weighs a few hundred kilobytes.
 
 ### Light on the computer that runs it
 
-- **Standard or Light phone**, chosen per session. A Light phone uses about 2.5 GB of memory instead of about 4 GB and opens apps faster.
-- A frozen spare phone is kept ready, so a new visitor gets a phone in about 2.5 seconds while the spare uses no CPU.
+- A frozen spare phone is kept ready, so a new phone is yours in about 2.5 seconds while the spare uses no CPU.
 - Standard phones nobody is watching are frozen (0% CPU); Light phones only stop their video, because their Wi-Fi doesn't survive a freeze. A crashed phone is replaced on its own, with the app reinstalled.
-- Phones and sessions survive a server restart: visitors reconnect automatically.
-
-<p align="center"><img src="docs/phone-kinds.png" alt="The phone menu in the page header: Standard phone, full Android 15 that looks and works like a real phone; Light phone, uses about 2.5 GB of memory and opens apps faster" width="460"></p>
+- Open as many phones as your memory holds. Phones and sessions survive a server restart.
 
 ## Who it's for
 
+- **Developers** trying a build on a clean phone without reaching for a device or Android Studio.
 - **QA and testers** checking each role of an app without juggling logins or devices.
 - **Agencies and freelancers** showing clients a work-in-progress build with just a link.
-- **Product, design and support teams** who need to see the app as a user sees it, without Android Studio.
-- **Sales and demos**: a live app in the browser, ready on any screen.
+- **Product, design and support teams** who need to see the app as a user sees it.
 
 ## How it compares
 
@@ -66,7 +90,8 @@ Getting someone to try an Android app is clumsy. You send an APK they have to si
 | --- | --- | --- | --- | --- |
 | Runs on | Your own computer or server | Their cloud | Your computer | Their cloud |
 | Cost | Free | Paid plans, small free tier | Free | Paid, free trial |
-| Share a link to the app | Yes | Yes | No | Team accounts |
+| Use it in a browser | Yes | Yes | No | Yes |
+| Share a link to the app | Yes, when you choose to | Yes | No | Team accounts |
 | One-click test accounts per role | Yes | No | No | No |
 | Your app and logins stay on your machine | Yes | No | Yes | No |
 | iOS apps | No | Yes | No | Yes |
@@ -84,11 +109,14 @@ npm run setup     # once, 5–10 minutes: builds the clean phone every session s
 npm run live      # starts it in its own window and opens http://localhost:3000
 ```
 
+Drop an APK on the page, or click the phone to choose one, and it opens on a phone.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/home-dark.webp">
+  <img src="docs/home-light.webp" alt="The home page: Run any Android app in your browser, with a box to drop an APK and an Android phone beside it" width="100%">
+</picture>
+
 `npm run live -- status` shows whether it's running and how many phones are on, and `npm run live -- stop` stops it and every phone. On Windows, `npm run shortcut` puts an icon on your desktop that does the same as `npm run live`. Prefer to watch the log in this terminal? Use `npm start` instead.
-
-Drop an APK on the page and it opens on a phone. Copy the link to share it.
-
-<img src="docs/screenshot-home.png" alt="The home page: Run any Android app in your browser, with a box to drop an APK and an Android phone beside it" width="100%">
 
 Each person who clones this runs their own copy. Uploaded apps, saved accounts and phone data stay in `data/` on your computer and are never committed.
 
@@ -100,6 +128,7 @@ Each person who clones this runs their own copy. Uploaded apps, saved accounts a
 | Memory | 8 GB, for one Light phone (estimated) | 16 GB or more |
 | Disk | 15 GB free | An SSD |
 | System | Windows 10/11, Linux with KVM, or macOS | |
+| Browser | A current Chrome, Edge, Firefox or Safari | Chrome or Edge |
 
 - **Virtualization** must be switched on. Windows: enable it in the BIOS, then *Windows Features → Windows Hypervisor Platform*. Linux: KVM (`/dev/kvm`). macOS: nothing to do.
 - **Android SDK** with platform-tools, the emulator, build-tools and an Android 15 *Google APIs* image. The easiest way is [Android Studio](https://developer.android.com/studio) → *Settings → Android SDK*, or with the command-line tools:
@@ -119,12 +148,12 @@ Measured on an Intel i5-9500 (6 cores) with 32 GB of RAM, no GPU acceleration, o
 | --- | --- | --- |
 | Memory per phone | 3.9 GB | 2.5 GB |
 | App start (a Flutter app) | about 2 s | about 1.1 s |
-| New visitor gets a phone (frozen spare ready) | about 2.5 s | |
+| New phone (frozen spare ready) | about 2.5 s | |
 | Switch to an account signed in before | about 4 s | |
 | Scrolling a list, typical frame | about 22 ms | |
 | Phone nobody is watching | 0% CPU, frozen | keeps running, video stopped |
 
-Two phones busy at the same time on 6 cores roughly triples frame times. By default you can open as many phones as memory holds; if you want the smoothest single phone, set `MAX_DEVICES=1`.
+Two phones busy at the same time on 6 cores roughly triples frame times. By default you can open as many phones as memory holds; for the smoothest single phone, set `MAX_DEVICES=1`.
 
 ## How it works
 
@@ -136,7 +165,7 @@ flowchart LR
   S -- "WebSocket" --> B
 ```
 
-- **Phones** are Android emulators that start read-only from one clean snapshot, so every visitor gets the same fresh phone and nothing is kept.
+- **Phones** are Android emulators that start read-only from one clean snapshot, so every session gets the same fresh phone and nothing is kept. Each phone is walled off from your computer: apps on it can reach the internet, but not the emulator controls, this server or other phones.
 - **Video** comes from [scrcpy](https://github.com/Genymobile/scrcpy) on the phone and is decoded in the browser with WebCodecs. Each browser gets exactly the size it shows, and late frames are dropped so lag never builds up.
 - **Sign-in** reads the screen through Android's accessibility layer and fills fields the way a password manager does, checking each value before pressing the button.
 - **Apps draw through ANGLE** inside the phone (OpenGL ES turned into Vulkan), which avoids a software renderer that crashed phones and makes apps smoother.
@@ -151,23 +180,34 @@ flowchart LR
 | Back | Right-click or `Esc` |
 | Home | Middle-click, or the buttons beside the phone |
 | Type | Just type. `Ctrl+V` pastes into the phone, and text copied on the phone lands on your clipboard |
+| Move around the page | `Tab` and the arrow keys work the header and menus; everywhere else they go to the phone |
 
-**Test accounts.** Click **+ Add account** beside the phone, give it a name, a username and a password, then switch roles with one click. Accounts can be changed on the computer this runs on, or in the browser that uploaded the app; visitors from elsewhere only get the one-click list.
+**Test accounts.** Click **Add account** beside the phone, give it a name, a username and a password, then switch roles with one click. **Manage accounts** edits them all at once. Accounts can be changed on the computer this runs on, or in the browser that uploaded the app; anyone else only gets the one-click list and never sees a password.
 
-**The Phone menu.** Every phone option sits in one menu in the header, next to **End session**; your browser remembers your choices for every new phone.
+**The Phone menu.** Every phone option sits in one menu in the header, next to **End session**, and your browser remembers your choices for every new phone: Standard or Light, Phone or Tablet, Portrait or Landscape, New phone, Two phones side by side and Copy link. **End session** asks for a second click, so a slip never loses your phone.
 
-- **Standard or Light.** A Light phone uses less memory and opens apps faster, but has no status bar or swipe gestures, so Back and Home use the buttons beside the phone.
-- **Phone or Tablet, Portrait or Landscape.** Tablet gives the phone a common 10-inch tablet screen (800 × 1280), so apps show their tablet layout.
-- **Two phones side by side** (phones only): two independent phones on one page, the one you were using and a new one. Each has its own account; click a phone's app name to show another app from your library on it. Handy for testing two roles talking to each other.
-- **New phone** opens the same app on another phone in a new tab, and **Copy link** copies the app's link.
+**Two phones side by side.** Each phone has its own account and its own app: click a phone's app name to show another app from your history on it. The **×** in a phone's corner closes that phone and carries on with the other one as a single phone, without restarting it.
+
+**Your apps.** Every app you open is listed on the home page and below the phone, most recent first. Scroll down on the phone page to switch apps.
 
 **Several phones at once.** Each app you open, and each extra tab while the first is still open, gets its own phone, as many as your computer's memory holds. Reopening a tab you just closed continues that phone.
 
-**Signing in safely.** One-click sign-in only types into a real sign-in form (never a chat, search or sign-up screen), sends the details once and only after checking they went in correctly, and waits for slow servers. **Stop** halts it before anything else is typed or pressed.
+### Colours
+
+The sun/moon switch in the header flips between light and dark mode; until you use it, the page follows your system. There are four palettes, each with a light and a dark version. Open any page with `?palette=` to switch, and your browser remembers it:
+
+| Palette | Look | Try it |
+| --- | --- | --- |
+| Ember (default) | Warm charcoal or warm paper, tangerine accent | `http://localhost:3000/?palette=ember` |
+| Cobalt | Cool graphite, electric blue | `http://localhost:3000/?palette=cobalt` |
+| Tide | Deep navy, coral | `http://localhost:3000/?palette=tide` |
+| Volt | Near-black, lime | `http://localhost:3000/?palette=volt` |
+
+The background glow follows the app you are using, so each app's page feels like its own.
 
 ## Share it beyond your computer
 
-Browsers only decode video on `https://` pages (or `localhost`), so other people need an HTTPS address. The quickest way:
+By default it only opens on the computer that runs it, so nobody else on your Wi-Fi can use your phones. To let others in, set `HOST=0.0.0.0`. Browsers only decode video on `https://` pages (or `localhost`), so other people also need an HTTPS address. The quickest way:
 
 ```bash
 cloudflared tunnel --url http://localhost:3000
@@ -187,10 +227,10 @@ No. iOS apps can only run in Apple's simulator on a Mac.
 No. Phones are drawn on the CPU, which is why a few fast cores matter more than a GPU.
 
 **Can people on other devices use it?**
-By default it opens only on the computer that runs it, so nobody else on your Wi-Fi can use your phones. To open it on purpose, set `HOST=0.0.0.0` (or use the tunnel above). Their device only needs a modern browser; all the work happens on the computer that runs this, and video needs HTTPS (see above).
+Only if you open it to them: see [Share it beyond your computer](#share-it-beyond-your-computer). Their device only needs a modern browser; all the work happens on the computer that runs this.
 
 **Is my data safe?**
-Uploaded apps and saved accounts stay in `data/` on your computer. Every phone is wiped when its session ends, and visitors never see account passwords.
+Uploaded apps and saved accounts stay in `data/` on your computer. Every phone is wiped when its session ends, apps on a phone cannot reach your computer, and only you see account passwords.
 
 **Does the phone have the Play Store?**
 No. Phones use Google's *Google APIs* image, so apps that use Google sign-in, Maps or notifications work, but there is no Play Store.
@@ -208,7 +248,7 @@ Not yet.
 <summary><b>Troubleshooting</b></summary>
 <br>
 
-- **The app says it is offline.** Phones go online through your computer's internet. Standard phones use mobile data and Light phones use Wi-Fi, and a phone that wakes from a freeze is only handed back once its internet works. Light phones are never frozen: the emulator's Wi-Fi helper (`netsimd`) drops a frozen phone's Wi-Fi for good. If it persists, end the session and open the app again.
+- **The app says it is offline.** Phones go online through your computer's internet. Standard phones use mobile data and Light phones use Wi-Fi, and a phone that wakes from a freeze is only handed back once its internet works. If it persists, end the session and open the app again.
 - **Phones are slow.** Check that virtualization is on, run one phone at a time (`MAX_DEVICES=1`), and close heavy programs. On Windows, run `scripts\defender-exclusions.ps1` once as administrator so Defender stops scanning every file the emulator touches.
 - **The phone screen stays black in another browser.** It is not on `https://` or `localhost`, so the browser will not decode video. Use the tunnel above.
 - **A phone crashed.** The session moves to a fresh phone with the same app on its own, and the crash is written to `data/logs/crashes.log`. On Windows, `scripts\enable-crash-dumps.ps1` (as administrator, once) also records where it crashed.
@@ -229,7 +269,7 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 | `MAX_DEVICES` | `0` | Phones that may run at once. `0` = as many as memory allows |
 | `MEMORY_RESERVE_MB` | `2048` | Memory always left free for Windows and other programs when `MAX_DEVICES` is `0` |
 | `WARM_DEVICES` | `1` | Spare phones kept ready (frozen while they wait, see `FREEZE_SPARE`) |
-| `DEFAULT_PHONE` | `standard` | Kind of phone visitors get unless they choose, and the kind kept as a spare |
+| `DEFAULT_PHONE` | `standard` | Kind of phone you get unless you choose, and the kind kept as a spare |
 | `SESSION_MINUTES` | `0` | Maximum session length. `0` means no limit |
 | `IDLE_SECONDS` | `120` | Shut a phone down this long after its tab closes |
 | `PAUSE_HIDDEN_SECONDS` | `60` | A phone whose tab is in the background keeps running this long, then its video stops and (Standard phones) it is frozen |
@@ -254,7 +294,7 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 
 - `npm run live` runs the server in its own minimized window (on Windows; elsewhere in the background, logging to `data/logs/server.log`), so it keeps going after the terminal closes. `npm start` runs it in the current terminal instead. Both restart the server if it stops, and phones keep running across restarts. `npm run live -- stop` stops everything (or `Ctrl+C` on `npm start`, then `npm run stop-phones`).
 - `npm run setup -- --force` rebuilds the phone snapshot. Phones are 464×1024 (the largest size the video is ever sent at) with the same app layout as a Pixel 7, 3 GB of memory and 3 cores. Options: `--gpu=host|swiftshader`, `--screen=WxH@dpi`, `--ram=MB`, `--cores=N`, `--api=LEVEL`, `--tag=IMAGE`, `--avd=NAME` (build a separate profile while phones are running), `--no-switch`.
-- **Add Light phones** (Google's slim ATD test image): `sdkmanager "system-images;android-35;google_atd;x86_64"`, then `npm run setup -- --tag=google_atd --ram=2048 --avd=handset-light --as=light --no-switch`. Visitors then see the Standard/Light choice in the page header.
+- **Add Light phones** (Google's slim ATD test image): `sdkmanager "system-images;android-35;google_atd;x86_64"`, then `npm run setup -- --tag=google_atd --ram=2048 --avd=handset-light --as=light --no-switch`. The Phone menu then offers Standard and Light.
 
 </details>
 
@@ -264,15 +304,16 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 
 ```text
 server/index.js      web server, routes, WebSocket
-server/pool.js       phones: start, hand out, freeze, wake, replace
-server/sessions.js   one visitor's phone: install, launch, stream, sign in
+server/pool.js       phones: start, hand out, freeze, wake, replace, wall off from the computer
+server/sessions.js   one phone session: install, launch, stream, sign in, screen size
 server/autologin.js  reads the screen and fills sign-in forms
 server/scrcpy.js     video stream and touch/keyboard input
 server/apk.js        reads app name, icon and package from uploads
 server/store.js      uploaded apps and their test accounts (data/apps/)
 server/crashinfo.js  explains phone crashes
-public/              home page and phone page
-scripts/setup.js     builds the clean phone snapshot
+public/              home page (index.html), phone page (app.html), two phones (duo.html)
+public/assets/       styles, scripts and self-hosted fonts
+scripts/             setup, live/stop, desktop shortcut
 vendor/              scrcpy-server, accessibility helper, test photos
 ```
 
@@ -280,4 +321,4 @@ vendor/              scrcpy-server, accessibility helper, test photos
 
 <br>
 
-<sub>Built on [scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0) and the [Appium UiAutomator2 server](https://github.com/appium/appium-uiautomator2-server) (Apache 2.0). Test photos are public domain (CC0, see `vendor/test-media/CREDITS.md`). The screenshot shows [Fossify Gallery](https://github.com/FossifyOrg/Gallery). Appetize, BrowserStack and Android Studio are trademarks of their owners.</sub>
+<sub>Built on [scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0) and the [Appium UiAutomator2 server](https://github.com/appium/appium-uiautomator2-server) (Apache 2.0). Fonts: [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) and [Instrument Sans](https://github.com/Instrument/instrument-sans) (SIL Open Font License, see `public/assets/fonts/`). Test photos are public domain (CC0, see `vendor/test-media/CREDITS.md`). The screenshots show [Fossify Gallery](https://github.com/FossifyOrg/Gallery). Appetize, BrowserStack and Android Studio are trademarks of their owners.</sub>
