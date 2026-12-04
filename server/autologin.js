@@ -14,103 +14,215 @@ const SYSTEM_PACKAGES = /^(android|com\.android\.settings|com\.android\.permissi
 // start something real, like a shift or a timer.)
 const ADVANCE = /^(allow|ok|okay|got it|continue|i understand.*|.*continue$|i agree|agree|agree and continue|accept|accept all|accept & continue|get started|next|skip|let'?s go|proceed|understood|sign ?in|log ?in|login|i already have an account|already have an account.*)$/i;
 // What a sign-in form's fields ask for (their hint, label or id).
-const LOGIN_FIELD = /e-?mail|user ?name|user ?id|login|log ?in|sign ?in|phone|mobile|password|passcode|\bm?-?pin\b|organi[sz]ation|company|workspace|employee|member|account|\bcode\b|\b(staff|client|customer|student|login|member) ?id\b|^\s*id\s*$/i;
+const LOGIN_FIELD = /e-?mail|user ?name|user ?id|login|log ?in|sign ?in|phone|mobile|password|passcode|\bm?-?pin\b|organi[sz]ation|company|workspace|employee|member|account|\bcode\b|\b(staff|client|customer|student|login|member|tenant) ?id\b|^\s*id\s*$/i;
 // Boxes that are never part of a sign-in: typing a saved email or password there could send it to people.
-const NOT_LOGIN_FIELD = /search|message|comment|reply|caption|note|feedback|chat|write|post|describe|say something|type (a|your)/i;
+const NOT_LOGIN_FIELD = /\b(search|message|comment|reply|caption|note|feedback|chat|write|post|describe|say something)\b|type (a|your) (message|comment|reply|note|post|caption|feedback|chat|search|question)/i;
 // A form that creates an account rather than signing in.
-const SIGN_UP = /sign ?up|create (an |your |new )?account|register|registration|join now|get an account/i;
+const SIGN_UP = /\bsign[- ]?up\b|\bcreate (an |your |new )?account\b|\bregister\b|\bregistration\b|\bjoin now\b|\bget an account\b/i;
 // The app's own sign-in button or link.
-const SIGN_IN_TEXT = /^(sign ?in|log ?in|login|sign me in|log me in)\b/i;
+const SIGN_IN_TEXT = /^(sign[- ]?in|log[- ]?in|login|sign me in|log me in)\b/i;
 // Buttons that submit a form.
-const SUBMIT = /^(sign ?in|log ?in|login|continue|next|submit|proceed|verify|done|go|enter|confirm|sign me in|log me in)$/i;
+const SUBMIT = /^(sign[- ]?in|log[- ]?in|login|continue|next|submit|proceed|verify|done|go|enter|confirm|sign me in|log me in)$/i;
 // Tabs/links that switch a sign-in screen from one-time codes to a password.
-const PASSWORD_MODE = /^((log ?in|sign ?in) (with|using|via) password|use (a |your )?password( instead)?|password( log ?in| sign ?in)?|with password)$/i;
+const PASSWORD_MODE = /^((log[- ]?in|sign[- ]?in) (with|using|via) (?:(?:e-?mail|phone|mobile) (?:and|&) )?password|use (?:a |your )?(?:e-?mail (?:and|&) )?password( instead)?|switch to password|password( log[- ]?in| sign[- ]?in)?|with password)$/i;
 // Text that means the app rejected what was typed.
-const ERROR_TEXT = /invalid|incorrect|wrong|doesn.?t match|don.?t match|not match|not found|no account|not recogni[sz]ed|failed|error|try again|unable|not valid|expired|locked|disabled/i;
+const ERROR_TEXT = /invalid|incorrect|wrong|doesn.?t match|don.?t match|not match|not found|no account|not recogni[sz]ed|failed|error|try again|unable|not valid|expired|locked|disabled|at least \d+ char/i;
 // Never press these, whatever else matches.
-const NEVER = /google|apple|facebook|microsoft|github|twitter|forgot|reset|otp|register|sign ?up|create|new account|show|hide|terms|privacy|policy|help|cancel|deny|don.?t|not now|no thanks|later|close|delete|remove|logout|log ?out|sign ?out/i;
+const NEVER = /google|apple|facebook|microsoft|github|twitter|forgot|reset|otp|register|sign[- ]?up|create|new account|show|hide|terms|privacy|policy|help|cancel|deny|don.?t|not now|no thanks|later|close|delete|remove|logout|log[- ]?out|sign[- ]?out/i;
 // Ways from a welcome screen into the sign-in form. Looked for before any other button: a big "Get started" next to
 // a small "I already have an account" usually leads to signing up instead.
 const SIGN_IN_ENTRY = new RegExp(
   [
-    '^(sign ?in|log ?in|login)( (with|using|via) (e-?mail|email address|phone|phone number|mobile|mobile number|password|user ?name|user ?id|account|credentials))?( (here|now|instead))?$',
-    '^(continue|proceed) (with|using|via) (e-?mail|email address|phone|phone number|mobile|mobile number|password|user ?name)$',
+    '^(sign[- ]?in|signin|log[- ]?in|login)( (with|using|via|to) (e-?mail|email address|phone|phone number|mobile|mobile number|password|user ?name|user ?id|account|your account|credentials|continue|proceed|start|explore|view|access|get started))?( (here|now|instead))?$',
+    '^(go|proceed|continue|tap|click|switch|back)( here)? to (sign[- ]?in|signin|log[- ]?in|login)$',
+    '^(user|member|staff|employee|customer|client|partner|merchant|vendor|admin|student|agent|account|quick) (sign[- ]?in|signin|log[- ]?in|login)$',
+    '^(continue|proceed) (with|using|via|to) (e-?mail|email address|phone|phone number|mobile|mobile number|password|user ?name|sign[- ]?in|signin|log[- ]?in|login)$',
     '^use (e-?mail|email address|phone|phone number|mobile|mobile number|password|user ?name)( instead)?$',
     '^(i )?(already )?(have an account|got an account)\\b',
     '^already (a member|registered|a user|a customer|signed up)\\b',
     '^(existing|returning) (user|customer|member|account)\\b',
+    '^((sign[- ]?in|log[- ]?in|login)(?:\\s*\\/\\s*|\\s+or\\s+)(sign[- ]?up|signup|register)|(sign[- ]?up|signup|register)(?:\\s*\\/\\s*|\\s+or\\s+)(sign[- ]?in|log[- ]?in|login))$',
   ].join('|'),
   'i',
 );
+const EXACT_SIGN_IN = /^(sign[- ]?in|signin|log[- ]?in|login)$/i;
+const ANY_LOGIN_WORD = /\b(sign[- ]?in|signin|log[- ]?in|login)\b/i;
+const LOGIN_FIELD_TEXT = /(?:^(?:enter|type|input|provide)\s+|(?:login|sign[- ]?in|log[- ]?in)[- ]?(?:id|code|pin|e-?mail|phone|mobile|number|user ?name|password)\b)/i;
 // The sign-in entry may mention signing up ("Already registered? Log in"): only these stop it.
-const NEVER_ENTRY = /google|apple|facebook|microsoft|github|twitter|forgot|reset|otp|terms|privacy|policy|help|cancel|delete|remove|logout|log ?out|sign ?out/i;
+const NEVER_ENTRY = /google|apple|facebook|microsoft|github|twitter|linkedin|biometric|fingerprint|face ?id|passkey|forgot|reset|otp|terms|privacy|policy|help|support|faq|cancel|delete|remove|logout|log[- ]?out|sign[- ]?out|signout|logged[- ]?in|signed[- ]?in|\b(logging|signing)[- ]?in\b|trouble|can.?t (log|sign)|unable to (log|sign)|agree|consent/i;
 // Apps where browsing works without an account: where the sign-in usually lives. Tried once each, as a last resort.
-const ACCOUNT_ENTRY = /^(profile|account|my account|me|you|sign ?in|log ?in|login)$/i;
-// Text that only a sign-in screen has: its heading or a "forgot password" link (matched on the cleaned label)...
-const SIGN_IN_HEAD = /^(welcome back|(sign|log) ?in to|login to)\b|forgot (your )?(password|pin|mpin|passcode)/i;
-// ...or an invitation to sign up instead, asked as a question ("Don't have an account? Sign up", "New here?").
-const SIGN_IN_PROMPT = /(don.?t|do not) have an account|\bnew (here|user|to [^?]{1,30})\?|not (a member|registered)( yet)?\?/i;
+const ACCOUNT_ENTRY = /^(profile|account|my account|me|you|sign[- ]?in|log[- ]?in|login)$/i;
+const PROFILE_ENTRY = /^(profile|account|my account|me|you)$/i;
+const EDIT_PROFILE = /\b(edit profile|save changes|update profile|personal info|my profile|change password)\b|^save$/i;
+// Text that only a sign-in screen has: its heading, a "forgot password" link, or a "Sign up or Log in" prompt...
+const SIGN_IN_HEAD = /^(welcome back\b|(?:user |member |staff |admin |partner |employee |customer |account )?(?:sign[- ]?in|log[- ]?in|login)\b)|^(?:please\s+)?(?:sign[- ]?in|log[- ]?in|login)\s+(?:to|with|using|via|here|now|or)\b|\b(?:sign[- ]?in|log[- ]?in|login)\s+(?:to\s+(?:your\s+account|continue)|with\s+(?:your\s+)?(?:e-?mail|phone|mobile|password|credentials|account))|\bor\s+(?:sign[- ]?in|log[- ]?in|login)\b|forgot\s+(?:your\s+)?(?:password|passcode|m-?pin|pin|user\s*name|user\s*id|e-?mail|login)/i;
+// ...or an invitation to sign up instead ("Don't have an account? Sign up", "New here?").
+const SIGN_IN_PROMPT = /(?:don.?t|do not|haven.?t|never)\s+(?:got\s+|have\s+)?(?:an\s+)?account|\bno\s+account(?:\s+yet)?\b|\bnew\s+(?:here|user|customer|member|to\s+[^?!.]{1,30})[?]?|\bfirst\s+time\s+(?:here|using)\b|\bnot\s+(?:a\s+member|registered)(?:\s+yet)?\b|\bneed\s+an\s+account\b/i;
+// A caption or custom-field label naming what the box asks for.
+const CAPTION_FIELD = /^(?:please\s+)?(?:(?:enter|type|input|provide|use)\s+(?:your|the|a)?\s*|what(?:'s|\s+is)\s+(?:your|the)\s+|your\s+|registered\s+|work\s+|official\s+)?(?:\d+-digit\s+)?(?:e-?mail(?:\s+(?:address|id))?|user\s*name|user\s*id|login(?:\s+id)?|password|passcode|m-?pin|pin(?:\s+code)?|(?:phone|mobile|contact)(?:\s+(?:number|no\.?))?|number\s+you\s+(?:signed\s+up|log(?:ged)?\s*in)|organi[sz]ation(?:\s+(?:code|id))?|company(?:\s+(?:code|id))?|workspace(?:\s+(?:code|id|url))?|employee(?:\s+(?:id|code))?|staff(?:\s+(?:id|code))?|client(?:\s+(?:id|code))?|member(?:\s+(?:id|code))?|tenant(?:\s+(?:id|code))?)\b/i;
+const CUSTOM_INPUT_LABEL = /^(?:please\s+)?(?:(?:enter|type|input|provide)\s+(?:your|the|a)?\s*|your\s+|registered\s+|work\s+|official\s+)?(?:\d+-digit\s+)?(?:e-?mail(?:\s+(?:address|id))?|user\s*name|user\s*id|login\s*id|password|passcode|m-?pin|pin(?:\s+code)?|(?:phone|mobile|contact)(?:\s+(?:number|no\.?))?|organi[sz]ation(?:\s+(?:code|id))?|company(?:\s+(?:code|id))?|workspace(?:\s+(?:code|id|url))?|employee(?:\s+(?:id|code))?|staff(?:\s+(?:id|code))?|client(?:\s+(?:id|code))?|member(?:\s+(?:id|code))?|tenant(?:\s+(?:id|code))?)$/i;
 // Browsers an app may open its sign-in page in (Chrome Custom Tabs): part of the sign-in, not the app leaving.
 const BROWSERS = /^(com\.android\.chrome|com\.chrome\.(beta|dev|canary)|org\.chromium\.chrome|com\.google\.android\.webview|com\.android\.browser)$/;
+
+const cleanText = (s) => String(s || '').replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '');
+const digitsOnly = (s) => String(s || '').replace(/\D+/g, '');
 
 function parseNodes(xml) {
   const attr = (n, a) => {
     const m = n.match(new RegExp(`\\s${a}="([^"]*)"`));
     return m ? m[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#10;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>') : '';
   };
-  // `uiautomator dump` uses <node> tags; the accessibility helper uses class names as tags. Both carry bounds.
-  return (xml.match(/<(?!hierarchy\b)[\w.$]+ [^>]*\bbounds="[^"]*"[^>]*>/g) || []).map((n) => {
-    const b = (attr(n, 'bounds').match(/\d+/g) || [0, 0, 0, 0]).map(Number);
-    const cls = attr(n, 'class');
-    const label = (attr(n, 'text') || attr(n, 'content-desc')).replace(/\s+/g, ' ').trim();
-    return {
+  const hMatch = xml.match(/<hierarchy\b([^>]*)>/);
+  const rootW = hMatch ? Number(attr(hMatch[1], 'width')) || 1080 : 1080;
+  const rootH = hMatch ? Number(attr(hMatch[1], 'height')) || 2400 : 2400;
+  const screenArea = rootW * rootH;
+  const nodes = [];
+  const stack = [];
+  const tagRe = /<(\/?)([\w.$]+)((?:\s+[\w.:-]+="[^"]*")*)\s*(\/?)>/g;
+  let m;
+  while ((m = tagRe.exec(xml))) {
+    const [, close, tag, raw, self] = m;
+    if (tag === 'hierarchy') continue;
+    if (close) {
+      if (stack.length) stack.pop();
+      continue;
+    }
+    if (!/\bbounds="[^"]*"/.test(raw)) {
+      if (!self) stack.push({ clickable: false, area: screenArea });
+      continue;
+    }
+    const b = (attr(raw, 'bounds').match(/\d+/g) || [0, 0, 0, 0]).map(Number);
+    const w = Math.max(0, b[2] - b[0]);
+    const h = Math.max(0, b[3] - b[1]);
+    const area = w * h;
+    const cls = attr(raw, 'class');
+    const clickable = attr(raw, 'clickable') === 'true';
+    const inClickable = stack.some((a) => a.clickable && a.area < screenArea * 0.45);
+    const showingHint = attr(raw, 'showing-hint') === 'true';
+    const rawText = attr(raw, 'text');
+    const rawDesc = attr(raw, 'content-desc');
+    const text = showingHint ? '' : rawText;
+    const hint = attr(raw, 'hint') || (showingHint ? rawText : '');
+    const label = (text || rawDesc || hint).replace(/\s+/g, ' ').trim();
+    const nativeEditable = /EditText|AutoCompleteTextView/.test(cls);
+    nodes.push({
       cls,
-      pkg: attr(n, 'package'),
-      id: attr(n, 'resource-id'),
-      text: attr(n, 'text'),
+      pkg: attr(raw, 'package'),
+      id: attr(raw, 'resource-id'),
+      text,
+      rawDesc,
       label,
-      clean: label.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, ''),
-      hint: attr(n, 'hint'),
-      clickable: attr(n, 'clickable') === 'true',
-      scrollable: attr(n, 'scrollable') === 'true',
-      enabled: attr(n, 'enabled') !== 'false',
-      password: attr(n, 'password') === 'true',
-      editable: /EditText|AutoCompleteTextView/.test(cls),
+      clean: cleanText(label),
+      hint,
+      showingHint,
+      tooltip: attr(raw, 'tooltip-text'),
+      clickable,
+      inClickable,
+      focusable: attr(raw, 'focusable') === 'true',
+      scrollable: attr(raw, 'scrollable') === 'true',
+      enabled: attr(raw, 'enabled') !== 'false',
+      password: attr(raw, 'password') === 'true',
+      nativeEditable,
+      editable: nativeEditable,
+      customInput: false,
       x: Math.round((b[0] + b[2]) / 2),
       y: Math.round((b[1] + b[3]) / 2),
-      area: Math.max(0, b[2] - b[0]) * Math.max(0, b[3] - b[1]),
+      w,
+      h,
+      b,
+      area,
       bottom: b[3],
-      bounds: attr(n, 'bounds'),
-    };
-  });
+      bounds: attr(raw, 'bounds'),
+    });
+    if (!self) stack.push({ clickable, area });
+  }
+  return { nodes, screenArea };
 }
 
-function parseHierarchy(xml) {
+function containsBox(a, b) {
+  return b.b[0] >= a.b[0] && b.b[1] >= a.b[1] && b.b[2] <= a.b[2] && b.b[3] <= a.b[3] && b.area < a.area;
+}
+
+function promoteCustomInputs(all, screenArea, rememberedCustom) {
+  const candidates = [];
+  for (const n of all) {
+    if (n.area <= 0 || !n.enabled || n.nativeEditable) continue;
+    if (/Button|ImageView|ImageButton|CheckBox|RadioButton|Switch|ToggleButton|SeekBar|Spinner/i.test(n.cls)) continue;
+    if (/menu|dropdown|select|picker/i.test(n.tooltip)) continue;
+    if (!(n.clickable || (n.focusable && n.scrollable))) continue;
+    if (n.area >= screenArea * 0.35 || n.w < 40 || n.h < 12) continue;
+    const key = `${n.cls}|${n.bounds}`;
+    const saved = rememberedCustom && rememberedCustom.get(key);
+    const idName = n.id.replace(/^.*:id\//, '');
+    const looksLikeInputId = /(?:^|_)(?:et|edt|input|field|textbox)(?:_|$)/i.test(idName);
+    const blocked =
+      NOT_LOGIN_FIELD.test(`${n.hint} ${n.id} ${n.clean}`) ||
+      NEVER.test(n.clean) ||
+      SIGN_IN_ENTRY.test(n.clean) ||
+      ACCOUNT_ENTRY.test(n.clean) ||
+      ADVANCE.test(n.clean) ||
+      SUBMIT.test(n.clean) ||
+      PASSWORD_MODE.test(n.clean) ||
+      SIGN_UP.test(n.clean);
+    if (blocked) continue;
+    if (saved) {
+      n.savedMeta = saved;
+      candidates.push(n);
+    } else if (CUSTOM_INPUT_LABEL.test(n.clean) || looksLikeInputId || (n.scrollable && n.clickable && LOGIN_FIELD.test(`${n.hint} ${n.label} ${idName}`))) {
+      candidates.push(n);
+    }
+  }
+  // Never pick a wrapper container if an actual input or smaller candidate sits inside it.
+  const nested = all.filter((x) => x.nativeEditable);
+  for (const n of candidates) {
+    if (nested.some((c) => containsBox(n, c)) || candidates.some((c) => c !== n && containsBox(n, c))) continue;
+    n.editable = true;
+    n.customInput = true;
+    if (n.savedMeta) {
+      const ph = n.savedMeta.placeholder;
+      n.hint = n.savedMeta.hint || ph;
+      let val = n.text || n.rawDesc || '';
+      if (ph && val === ph) val = '';
+      else if (ph && val.startsWith(ph)) val = val.slice(ph.length).replace(/^[\s,:]+/, '');
+      n.text = val;
+    } else {
+      n.placeholder = n.label;
+      if (!n.hint) n.hint = n.label;
+    }
+  }
+}
+
+function parseHierarchy(xml, rememberedCustom = null) {
   const at = xml.indexOf('<hierarchy');
   if (at < 0) return null;
   const rotation = Number((xml.slice(at, at + 200).match(/rotation="(\d)"/) || [])[1] || 0);
-  const all = parseNodes(xml.slice(at));
-  // Number the text fields in document order (1-based), so the helper can find "the 2nd text field" even if the
-  // keyboard has moved it. Counted before filtering, to match the helper's own XPath over the full tree.
+  const { nodes: all, screenArea } = parseNodes(xml.slice(at));
+  promoteCustomInputs(all, screenArea, rememberedCustom);
+  // Number only native text fields in document order (1-based) so the helper's EditText XPath stays exact.
   let ei = 0;
-  for (const n of all) if (n.editable) n.ei = ++ei;
+  for (const n of all) if (n.nativeEditable) n.ei = ++ei;
   const nodes = all.filter((n) => n.area > 0);
   return { nodes, rotation, pkg: nodes.length ? nodes[0].pkg : '' };
 }
 
 // Reads the screen: through the accessibility helper when it is running (~0.15 s), else `uiautomator dump` (~2 s).
-async function readScreen(serial, a11y) {
+async function readScreen(serial, a11y, rememberedCustom = null) {
   if (a11y && a11y.ready) {
-    for (let i = 0; i < 3; i++) {
-      const xml = await a11y.source().catch(() => null);
-      const ui = xml && parseHierarchy(String(xml));
-      if (ui && ui.nodes.length) return ui;
-      await sleep(150);
+    let errors = 0;
+    for (let i = 0; i < 8; i++) {
+      try {
+        const xml = await a11y.source();
+        const ui = xml && parseHierarchy(String(xml), rememberedCustom);
+        if (ui && ui.nodes.length) return ui;
+      } catch {
+        if (++errors >= 3) break;
+      }
+      await sleep(120);
     }
   }
   for (let i = 0; i < 5; i++) {
     const out = await shell(serial, 'uiautomator dump /sdcard/handset-ui.xml >/dev/null 2>&1; cat /sdcard/handset-ui.xml 2>/dev/null; rm -f /sdcard/handset-ui.xml', { timeout: 25000 }).catch(() => '');
-    const ui = parseHierarchy(out);
+    const ui = parseHierarchy(out, rememberedCustom);
     if (ui) return ui;
     await sleep(500); // usually "could not get idle state" while something animates
   }
@@ -189,29 +301,57 @@ function systemAllowButton(ui) {
 // Does this screen look like a form to sign in (and not, say, a chat, a search, or a form to create an account)?
 // Only such a screen is ever typed into. `fields` are the editable fields the sign-in may fill.
 // strict: after opening a "Profile" or "Account" area, where a form may also edit a signed-in profile: then only a
-// screen that clearly signs in counts (a password box, or sign-in wording), never just an "Email" box.
+// screen that clearly signs in (or a single-field Next step without Edit Profile wording) counts.
 function looksLikeSignIn(ui, fields, strict = false) {
   const passwords = fields.filter((n) => n.password).length;
   if (passwords >= 2) return false; // password + confirm password: creating an account
-  // Signs of a sign-in screen: its button or heading ("Log in", "Welcome back", "Sign in to…"), a "Forgot
+  // Signs of a sign-in screen: a non-button heading ("Log in", "Welcome back", "Sign in to…"), a "Forgot
   // password?" link, or an invitation to sign up instead ("Don't have an account? Sign up").
-  const signInMark = ui.nodes.some((n) => !n.editable && (SIGN_IN_TEXT.test(n.clean) || SIGN_IN_HEAD.test(n.clean) || SIGN_IN_PROMPT.test(n.label)));
+  const strongSignIn = ui.nodes.some(
+    (n) =>
+      !n.editable &&
+      !/\b(sign[- ]?out|log[- ]?out|signed in|logged in)\b/i.test(n.clean) &&
+      (SIGN_IN_PROMPT.test(n.label) ||
+        (SIGN_IN_HEAD.test(n.clean) && (!EXACT_SIGN_IN.test(n.clean) || !(n.clickable || n.inClickable || /Button/.test(n.cls))))),
+  );
+  const signInMark =
+    strongSignIn ||
+    ui.nodes.some(
+      (n) =>
+        !n.editable &&
+        !/\b(sign[- ]?out|log[- ]?out|signed in|logged in)\b/i.test(n.clean) &&
+        SIGN_IN_TEXT.test(n.clean),
+    );
   // Signs of a form that creates an account. Not the invitation line under a sign-in form, and not "Already…".
   const signUp = ui.nodes.some((n) => !n.editable && SIGN_UP.test(n.label) && !/already/i.test(n.label) && !SIGN_IN_PROMPT.test(n.label));
-  if (signUp && !signInMark) return false;
+  // On a Sign-Up screen/tab with a separate "Login" tab at the top, only treat "Login" as proving a login form
+  // if there is no clickable Sign-Up submit button or there is a Login submit button below the inputs.
+  const lastY = fields.length ? Math.max(...fields.map((f) => f.y)) : -1;
+  const signUpButton = ui.nodes.some(
+    (n) => !n.editable && n.enabled && (n.clickable || n.inClickable || /Button/.test(n.cls)) && SIGN_UP.test(n.clean) && !/already/i.test(n.label) && !SIGN_IN_PROMPT.test(n.label),
+  );
+  const signInBelow = ui.nodes.some(
+    (n) => !n.editable && n.enabled && n.y > lastY && (n.clickable || n.inClickable || /Button/.test(n.cls)) && SIGN_IN_TEXT.test(n.clean) && !NEVER.test(n.clean),
+  );
+  if (signUp && (!signInMark || (signUpButton && !strongSignIn && !signInBelow))) return false;
   if (passwords === 1) return true;
-  if (strict) return signInMark;
   // No password field yet: a first step (email, username, phone, organisation code…), known by what it asks for,
   // in the field itself or in a short caption above it (common in Flutter apps).
-  const caption = ui.nodes.some(
-    (n) => !n.editable && n.label.length < 40 &&
-      /^(enter (your |the )?)?(e-?mail( address| id)?|user ?name|user ?id|login id|password|m-?pin|pin|passcode|(phone|mobile)( number| no)?|organi[sz]ation( code)?|employee (id|code)|staff id)\b/i.test(n.clean),
-  );
-  return signInMark || caption || fields.some((n) => LOGIN_FIELD.test(`${n.hint} ${n.label} ${fieldName(n)}`));
+  const caption = ui.nodes.some(isFieldCaption);
+  const fieldMatch = fields.some((n) => LOGIN_FIELD.test(`${n.hint} ${n.label} ${fieldName(n)}`));
+  if (strict) {
+    if (signInMark) return true;
+    const isEditProfile = ui.nodes.some((n) => !n.editable && EDIT_PROFILE.test(n.clean));
+    const hasSubmit = Boolean(findButton(ui, SUBMIT) || findByText(ui, SUBMIT));
+    return !isEditProfile && fields.length === 1 && hasSubmit && (caption || fieldMatch);
+  }
+  return signInMark || caption || fieldMatch;
 }
 
 // A field's own name from its resource id ("com.app:id/et_email" -> "et_email"), without the package part.
 const fieldName = (n) => n.id.replace(/^.*:id\//, '');
+const isFieldCaption = (n) =>
+  !n.editable && n.label.length < 60 && CAPTION_FIELD.test(n.clean) && (!ANY_LOGIN_WORD.test(n.clean) || LOGIN_FIELD_TEXT.test(n.clean));
 
 const pressable = (n) => n.enabled && (n.clickable || /Button/.test(n.cls)) && n.clean && !NEVER.test(n.clean);
 
@@ -235,13 +375,76 @@ function findButton(ui, re, below = -1) {
 function findByText(ui, re, never = NEVER, skip = () => false) {
   const ok = (n) => n.enabled && n.clean && !n.editable && re.test(n.clean) && !never.test(n.clean) && !skip(n);
   const own = ui.nodes.filter((n) => ok(n) && (n.clickable || /Button/.test(n.cls)));
-  const inBox = ui.nodes.filter((n) => ok(n) && !n.clickable && n.label.length < 60);
-  const list = own.length ? own : inBox;
+  const wrapped = ui.nodes.filter((n) => ok(n) && !n.clickable && n.inClickable && n.label.length < 60);
+  const inBox = ui.nodes.filter((n) => ok(n) && !n.clickable && !n.inClickable && n.label.length < 60);
+  const list = own.length ? own : wrapped.length ? wrapped : inBox;
   list.sort((a, b) => b.area - a.area);
   return list[0] || null;
 }
-// The way into the sign-in form on this screen, if there is one.
-const findSignInEntry = (ui) => findByText(ui, SIGN_IN_ENTRY, NEVER_ENTRY);
+// The way into the sign-in form on this screen, if there is any "Login"/"Log in"/"Sign in" button or link anywhere.
+function findSignInEntry(ui, skip = () => false, { allowNonClickable = true } = {}) {
+  const ok = (n) =>
+    n.enabled &&
+    n.clean &&
+    !n.editable &&
+    n.label.length < 60 &&
+    !NEVER_ENTRY.test(n.clean) &&
+    !ERROR_TEXT.test(n.clean) &&
+    !skip(n) &&
+    (SIGN_IN_ENTRY.test(n.clean) || (ANY_LOGIN_WORD.test(n.clean) && !LOGIN_FIELD_TEXT.test(n.clean)));
+  const own = ui.nodes.filter((n) => ok(n) && (n.clickable || /Button/.test(n.cls)));
+  const wrapped = ui.nodes.filter((n) => ok(n) && !n.clickable && n.inClickable);
+  const inBox = allowNonClickable
+    ? ui.nodes.filter((n) => ok(n) && !n.clickable && !n.inClickable && n.label.length < 36 && !/[.!]$/.test(n.label.trim()))
+    : [];
+  const list = own.length ? own : wrapped.length ? wrapped : inBox;
+  if (!list.length) return null;
+  const rank = (n) => {
+    if (EXACT_SIGN_IN.test(n.clean)) return 4;
+    const hasSignUp = /\b(sign[- ]?up|signup|register|create)\b/i.test(n.clean);
+    if (SIGN_IN_ENTRY.test(n.clean) && !hasSignUp) return 3;
+    if (ANY_LOGIN_WORD.test(n.clean) && !hasSignUp) return 2;
+    return 1;
+  };
+  list.sort((a, b) => rank(b) - rank(a) || b.area - a.area);
+  return list[0];
+}
+
+// On-screen custom numeric keypad (buttons 0..9 + optional Delete), used by phone and MPIN screens without Android's keyboard.
+function findKeypad(ui) {
+  const digits = new Map();
+  for (const n of ui.nodes) {
+    if (!n.enabled || n.editable || !(n.clickable || /Button/.test(n.cls))) continue;
+    if (/^[0-9]$/.test(n.clean)) {
+      const prev = digits.get(n.clean);
+      if (!prev || (/Button/.test(n.cls) && !/Button/.test(prev.cls))) digits.set(n.clean, n);
+    }
+  }
+  if (digits.size !== 10) return null;
+  const del = ui.nodes.find(
+    (n) => n.enabled && !n.editable && (n.clickable || /Button/.test(n.cls)) && (/^(delete|backspace|del|clear|erase)$/i.test(n.clean) || /del|backspace/i.test(fieldName(n))),
+  );
+  return { digits, del: del || null };
+}
+
+function normalizeKeypadValue(value, ui, target) {
+  let s = String(value || '').trim();
+  const dial = ui.nodes.find((n) => !n.editable && /^\+\d{1,4}$/.test(n.label.trim()) && (!target || Math.abs(n.y - target.y) < 80));
+  if (dial && s.startsWith(dial.label.trim())) s = s.slice(dial.label.trim().length);
+  s = s.replace(/[\s()-]+/g, '');
+  return /^\d+$/.test(s) ? s : null;
+}
+
+function looksLikeKeypadAuth(ui) {
+  const signUp = ui.nodes.some((n) => !n.editable && SIGN_UP.test(n.label) && !/already/i.test(n.label) && !SIGN_IN_PROMPT.test(n.label));
+  const signInMark = ui.nodes.some((n) => !n.editable && !/\b(sign[- ]?out|log[- ]?out|signed in|logged in)\b/i.test(n.clean) && (SIGN_IN_TEXT.test(n.clean) || SIGN_IN_HEAD.test(n.clean)));
+  if (signUp && !signInMark) return null;
+  const creatingPin = ui.nodes.some((n) => !n.editable && /\b(create|set|choose|confirm|new|repeat|re-?enter)\s+(?:a\s+|your\s+|new\s+)?(?:m-?pin|pin|passcode|password)\b/i.test(n.clean));
+  if (creatingPin) return null;
+  if (ui.nodes.some((n) => !n.editable && /\b(m-?pin|pin|passcode|password)\b/i.test(n.clean))) return 'secret';
+  if (ui.nodes.some((n) => !n.editable && /\b(phone|mobile)\b/i.test(n.clean))) return 'plain';
+  return null;
+}
 
 /**
  * Logged out, logged in, or can't tell? Used after restoring a saved sign-in.
@@ -255,7 +458,7 @@ async function looksSignedOut(serial, pkg, loginTexts = [], a11y = null) {
     if (ui.pkg && ui.pkg !== pkg && !SYSTEM_PACKAGES.test(ui.pkg)) return true; // app closed or crashed
     const inputs = ui.nodes.filter((n) => n.editable);
     if (inputs.some((n) => n.password)) return true;
-    if (inputs.length && ui.nodes.filter((n) => n.label && known.has(n.label)).length >= 3) return true;
+    if ((inputs.length || findKeypad(ui)) && ui.nodes.filter((n) => n.label && known.has(n.label)).length >= 3) return true;
     const content = ui.nodes.filter((n) => n.label).length;
     if (content >= 3 || inputs.length) return false;
     await sleep(1200); // probably still a splash screen
@@ -278,7 +481,31 @@ async function looksSignedOut(serial, pkg, loginTexts = [], a11y = null) {
  */
 async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLoginScreen, cancelled }) {
   io = io || adbIo(serial);
-  const read = () => readScreen(serial, io.a11y);
+  const st = {
+    pi: 0,
+    si: 0,
+    typedPlain: [],
+    screen: { typed: [], submitted: false, switched: false, custom: new Map() },
+    advanced: 0,
+    sameAdvance: 0,
+    lastAdvanceSig: '',
+    lastAdvanceBtn: '',
+    idle: 0,
+    relaunched: 0,
+    done: false,
+    clearReads: 0,
+    notSignIn: 0,
+    focusFails: 0,
+    entries: 0,
+    lastEntry: null,
+    deadEntries: new Set(),
+    scrolls: 0,
+    tried: new Set(),
+    triedProfile: false,
+    browserReads: 0,
+    inBrowser: false,
+  };
+  const read = () => readScreen(serial, io.a11y, st.screen.custom);
   // Measured on a busy PC: the app can take over a second to move focus to a field and to take in typed keys.
   // Keys sent before focus moves land in the previous field (the start of a password ended up in the email), so
   // with the helper we wait until the field really has focus, and until it holds what was typed.
@@ -324,43 +551,119 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     await io.key(123); // end of the field
     await io.del(count);
   };
-  // Fill a field: instantly through the accessibility helper (like a password manager), else type into it.
-  // Returns false when the field could not be selected: then nothing is typed, because the keys would land in
-  // whatever box has focus (a password typed into the email box, in plain sight).
-  const fill = async (field, value, from, password) => {
-    check(); // stopped: don't type another field
-    if (io.setText && (await io.setText(field, value).then(() => true, () => false))) return true;
-    // Focus it through the helper when possible (found by its order, so a sliding keyboard can't make us miss),
-    // otherwise close the keyboard and tap where the screen read says it is.
-    const state = await focusField(field, from);
-    if (io.fieldState && !(state && state.focused)) return false;
-    if (state && state.focused) await erase(state.text.length);
-    else await io.clear(); // no way to read the field: clear it the old way
-    check();
-    await io.text(value);
-    await settleField(field, value, password);
-    return true;
-  };
   // Press a button: click the element itself through the helper (no coordinates), else tap where it was.
   const press = async (node, from) => {
     if (io.click && (await io.click(node).then(() => true, () => false))) return;
     await io.hideKeyboard();
     await io.tap(node, from);
   };
+  const tapKeypad = async (digits, keypad, ui, existing = '') => {
+    if (existing && keypad.del) {
+      for (let i = 0; i < existing.length; i++) {
+        check();
+        await press(keypad.del, ui);
+        await sleep(30);
+      }
+    }
+    for (const ch of digits) {
+      check();
+      const btn = keypad.digits.get(ch);
+      if (!btn) return false;
+      await press(btn, ui);
+      await sleep(40);
+    }
+    return true;
+  };
+  // Fill a field: custom keypad if present on a non-EditText field, else instant fill (like a password manager), else type.
+  // Returns { ok, digits?, message? }. When the field cannot be selected, nothing is typed so keys never go blind.
+  const fill = async (field, value, from, password, keypad) => {
+    check(); // stopped: don't type another field
+    if (field.customInput) {
+      st.screen.custom.set(`${field.cls}|${field.bounds}`, { placeholder: field.placeholder || field.hint || field.label, hint: field.hint || '' });
+      await press(field, from);
+      await sleep(150);
+      if (keypad) {
+        const digits = normalizeKeypadValue(value, from, field);
+        if (!digits) {
+          return { ok: false, message: 'This screen uses a number keypad, but the saved value contains non-digit characters. Sign in on the phone.' };
+        }
+        await tapKeypad(digits, keypad, from, digitsOnly(field.text));
+        return { ok: true, digits };
+      }
+      await io.text(value);
+      return { ok: true };
+    }
+    if (io.setText && (await io.setText(field, value).then(() => true, () => false))) return { ok: true };
+    // Focus it through the helper when possible (found by its order, so a sliding keyboard can't make us miss),
+    // otherwise close the keyboard and tap where the screen read says it is.
+    const state = await focusField(field, from);
+    if (io.fieldState && !(state && state.focused)) return { ok: false };
+    if (state && state.focused) await erase(state.text.length);
+    else await io.clear(); // no way to read the field: clear it the old way
+    check();
+    await io.text(value);
+    await settleField(field, value, password);
+    return { ok: true };
+  };
   const plain = fields.filter((f) => !f.secret && f.value !== '');
   const secret = fields.filter((f) => f.secret && f.value !== '');
   const loginLabels = new Set();
-  const st = { pi: 0, si: 0, typedPlain: [], screen: { typed: [], submitted: false, switched: false }, advanced: 0, idle: 0, relaunched: 0, done: false, clearReads: 0, notSignIn: 0, focusFails: 0, entries: 0, scrolls: 0, tried: new Set(), browserReads: 0, inBrowser: false };
-  // Into the sign-in form: a sign-in button or link on this screen ("Log in", "I already have an account"…).
+  const uiSig = (u) => (u ? u.nodes.map((n) => `${n.clean}:${n.bounds}:${n.editable ? 1 : 0}`).join('|') : '');
+  const entryKey = (n) => `${n.clean}|${n.bounds}`;
+  let prefetched = null;
+  // Wait after tapping an entry or next button: when the fast reader is active, grab the next screen as soon as
+  // its layout stops changing instead of waiting out blinking cursors or decorative animations.
+  const waitAfterTap = async (beforeUi, { maxMs = 1400, minWait = 80 } = {}) => {
+    if (!(io.a11y && io.a11y.ready)) {
+      await io.settle(Math.min(250, minWait), Math.min(maxMs, 1500));
+      return null;
+    }
+    const prevSig = uiSig(beforeUi);
+    await sleep(minWait);
+    const t0 = Date.now();
+    let settled = null;
+    let lastSig = '';
+    while (Date.now() - t0 < maxMs) {
+      check();
+      const xml = await io.a11y.source().catch(() => null);
+      const next = xml ? parseHierarchy(String(xml), st.screen.custom) : null;
+      if (next && next.nodes.length) {
+        const sig = uiSig(next);
+        if (sig !== prevSig) {
+          const hasForm = signInFields(next).length > 0 || Boolean(findKeypad(next));
+          const labeled = next.nodes.filter((n) => n.label).length;
+          const meaningful = hasForm || labeled >= 2 || Boolean(findSignInEntry(next)) || Boolean(findButton(next, ADVANCE));
+          if (sig === lastSig && meaningful) return next;
+          settled = next;
+          lastSig = sig;
+          await sleep(hasForm ? 85 : 70);
+          continue;
+        }
+      }
+      await sleep(85);
+    }
+    return settled;
+  };
+  const isPendingLogin = (u) => {
+    const head = u.nodes.find((n) => !n.editable && SIGN_IN_HEAD.test(n.clean));
+    return Boolean(head && u.nodes.some((n) => n !== head && isFieldCaption(n)));
+  };
+  // Into the sign-in form: any "Login" / "Log in" / "Sign in" button or link on this screen ("Login", "Member Login", "I already have an account"…).
   const enterSignIn = async (ui) => {
-    if (st.entries >= 4) return false;
-    const entry = findSignInEntry(ui);
+    if (st.entries >= 6) return false;
+    const curSig = uiSig(ui);
+    if (st.lastEntry && st.lastEntry.sig === curSig) {
+      st.deadEntries.add(`${st.lastEntry.sig}::${st.lastEntry.key}`);
+    }
+    const entry = findSignInEntry(ui, (n) => st.deadEntries.has(`${curSig}::${entryKey(n)}`), { allowNonClickable: !isPendingLogin(ui) });
     if (!entry) return false;
     st.entries++;
     st.idleSince = 0;
+    st.lastEntry = { sig: curSig, key: entryKey(entry) };
     onStep(`Tapping “${entry.clean}”`);
     await press(entry, ui);
-    await io.settle(300, 2000);
+    const clickable = entry.clickable || entry.inClickable || /Button/.test(entry.cls);
+    prefetched = await waitAfterTap(ui, { maxMs: clickable ? 1400 : 700 });
     return true;
   };
   // Nothing to tap and nothing to fill: the sign-in boxes may be further down. Scroll the biggest scrolling area.
@@ -376,7 +679,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     const [from, to] = [Math.round(y1 + (y2 - y1) * 0.78), Math.round(y1 + (y2 - y1) * 0.3)];
     if (io.swipe) await io.swipe(x, from, x, to);
     else await shell(serial, `input swipe ${x} ${from} ${x} ${to} 350`, { timeout: 10000 }).catch(() => {});
-    await io.settle(300, 1500);
+    prefetched = await waitAfterTap(ui, { maxMs: 1200 });
     return true;
   };
   // An app that works without an account: its sign-in is usually behind "Profile", "Account" or "Login". Each once.
@@ -384,11 +687,13 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     if (st.tried.size >= 3) return false;
     const spot = findByText(ui, ACCOUNT_ENTRY, NEVER_ENTRY, (n) => st.tried.has(n.clean.toLowerCase()));
     if (!spot) return false;
-    st.tried.add(spot.clean.toLowerCase());
+    const word = spot.clean.toLowerCase();
+    st.tried.add(word);
+    if (PROFILE_ENTRY.test(spot.clean)) st.triedProfile = true;
     st.idleSince = 0;
     onStep(`Tapping “${spot.clean}”`);
     await press(spot, ui);
-    await io.settle(300, 2000);
+    prefetched = await waitAfterTap(ui, { maxMs: 1400 });
     return true;
   };
   const allUsed = () => st.pi >= plain.length && st.si >= secret.length;
@@ -398,20 +703,38 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
   // The app's answer: error text that was not on its sign-in form before we pressed the button (so a help line
   // such as "Unable to sign in?" is not taken for one).
   const newError = (ui) =>
-    ui.nodes.find((n) => !n.editable && n.label.length > 8 && n.label.length < 200 && ERROR_TEXT.test(n.label) && !loginLabels.has(n.label) && !(st.screen.before && st.screen.before.has(n.label)));
+    ui.nodes.find((n) => !n.editable && n.label.length > 5 && n.label.length < 200 && ERROR_TEXT.test(n.label) && !loginLabels.has(n.label) && !(st.screen.before && st.screen.before.has(n.label)));
+  const submitButton = (ui, y = -1) =>
+    findButton(ui, SUBMIT, y) ||
+    findButton(ui, SUBMIT) ||
+    findByText(ui, SUBMIT, NEVER, (n) => n.y <= y) ||
+    findByText(ui, SUBMIT);
+  const resetScreen = () => {
+    st.screen = { typed: [], submitted: false, switched: false, custom: new Map() };
+  };
+  const finishSubmit = async (uiBefore) => {
+    st.screen.submitted = true;
+    if (allUsed()) {
+      st.done = true;
+      await io.settle(500, 2500);
+    } else {
+      prefetched = await waitAfterTap(uiBefore, { maxMs: 1600, minWait: 180 });
+    }
+  };
 
   check(); // stopped before it began (e.g. before the retry by typing): leave the app alone
   onStep('Signing out and opening the app');
   await prepare();
   check();
   // With the fast screen reader, look again almost immediately; the sign-in screen is filled as soon as it shows.
-  await (io.a11y ? io.settle(120, 800) : io.settle(400, 2500));
+  await (io.a11y ? io.settle(80, 350) : io.settle(350, 1800));
 
   const deadline = Date.now() + 120000;
   while (Date.now() < deadline) {
     check();
-    if (!io.a11y) await io.hideKeyboard(); // read the screen without the keyboard, so tap positions stay valid
-    const ui = await read();
+    if (!io.a11y && !prefetched) await io.hideKeyboard(); // read the screen without the keyboard, so tap positions stay valid
+    const ui = prefetched || (await read());
+    prefetched = null;
     check();
     if (!ui) {
       await sleep(500);
@@ -443,6 +766,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     }
 
     const inputs = signInFields(ui);
+    const keypad = findKeypad(ui);
     if (inputs.length) {
       st.clearReads = 0;
       st.idleSince = 0;
@@ -450,9 +774,16 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       // asks for something we still have a value for (a two-step sign-in that keeps the email on screen).
       if (st.screen.submitted) {
         const typedPlain = st.screen.typed.filter((t) => !t.secret).map((t) => t.value);
+        const typedDigits = st.screen.typed.filter((t) => !t.secret && t.digits).map((t) => t.digits);
         const typedSecret = st.screen.typed.some((t) => t.secret);
         const asksMore = inputs.some((n) => n.text === '' && (n.password ? st.si < secret.length : st.pi < plain.length));
-        const same = !asksMore && inputs.some((n) => (n.password ? typedSecret && n.text !== '' : n.text !== '' && typedPlain.includes(n.text)));
+        const same =
+          !asksMore &&
+          inputs.some((n) =>
+            n.password
+              ? typedSecret && n.text !== ''
+              : n.text !== '' && (typedPlain.includes(n.text) || (typedDigits.length && typedDigits.includes(digitsOnly(n.text)))),
+          );
         if (same) {
           // Wait for the app's answer (a slow server can take a while); give up only on an error it shows, or
           // when it has said nothing for a long time.
@@ -465,7 +796,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
           await io.settle(300, 1500);
           continue;
         }
-        st.screen = { typed: [], submitted: false, switched: false };
+        resetScreen();
       }
       // After the last step: a screen that holds something typed earlier, or that looks like a sign-in screen we
       // already filled in (the app may clear its fields after rejecting them), means the sign-in did not work.
@@ -484,7 +815,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       // Only ever type into a sign-in form. Anything else (the app is still signed in, a form to create an account,
       // a chat or search screen) gets no typing and no button presses: a saved email typed into a chat box and
       // sent with Enter would go to real people.
-      if (!st.screen.typed.length && !looksLikeSignIn(ui, inputs, st.tried.size > 0)) {
+      if (!st.screen.typed.length && !looksLikeSignIn(ui, inputs, st.triedProfile)) {
         // Not a sign-in form (a search box on a home screen, a form to create an account), but maybe it has the
         // way in: "Log in" or "Already have an account? Log in". (Not "Profile" here: in an app that is still
         // signed in that can lead to a form to edit the profile.)
@@ -501,12 +832,12 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       // A password is saved but this screen has no password field: switch to the app's password sign-in if offered
       // (e.g. "Login with Password" next to "Login with OTP").
       if (st.si < secret.length && !inputs.some((n) => n.password) && !st.screen.switched && !st.screen.typed.length) {
-        const usePassword = ui.nodes.find((n) => n.enabled && n.clickable && PASSWORD_MODE.test(n.clean) && !/forgot|reset/i.test(n.clean));
+        const usePassword = findByText(ui, PASSWORD_MODE, /forgot|reset/i);
         if (usePassword) {
           st.screen.switched = true;
           onStep(`Tapping “${usePassword.clean}”`);
           await press(usePassword, ui);
-          await io.settle(300, 1500);
+          prefetched = await waitAfterTap(ui, { maxMs: 1300 });
           continue;
         }
       }
@@ -527,7 +858,9 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
         if (!value) continue;
         check();
         onStep(`Entering ${value.label.toLowerCase()}`);
-        if (!(await fill(target, value.value, ui, target.password))) {
+        const entered = await fill(target, value.value, ui, target.password, keypad);
+        if (!entered.ok) {
+          if (entered.message) return { ok: false, unsent: true, message: entered.message };
           missed = true; // could not select it: read the screen again and retry, never type blind
           break;
         }
@@ -536,8 +869,8 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
           st.pi++;
           st.typedPlain.push(value.value);
         }
-        st.screen.typed.push({ value: value.value, secret: target.password });
-        filled.push({ index, value: value.value, password: target.password, label: value.label });
+        st.screen.typed.push({ value: value.value, secret: target.password, digits: entered.digits || '' });
+        filled.push({ index, value: value.value, password: target.password, label: value.label, digits: entered.digits || '', customInput: target.customInput });
         typedNow++;
       }
 
@@ -553,6 +886,15 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       let current = ui;
       let verified = !filled.length;
       let changed = false;
+      const matchesValue = (n, f) => {
+        if (!n) return false;
+        if (f.password) return n.text.length === f.value.length;
+        if (n.text === f.value) return true;
+        if (f.digits && digitsOnly(n.text) === f.digits) return true;
+        // Custom canvas-drawn input that stayed at empty placeholder after keypad taps: do not double-tap blindly.
+        if (f.customInput && f.digits && n.text === '') return true;
+        return false;
+      };
       for (let attempt = 0; filled.length && attempt < 3; attempt++) {
         if (!io.a11y) await io.hideKeyboard();
         const back = await read();
@@ -563,12 +905,11 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
           break;
         }
         current = back;
-        // Match fields by their order in the screen tree (stable even if the keyboard moved them).
-        const fieldOf = (f) => now.find((n) => n.ei && n.ei === inputs[f.index].ei) || now[f.index];
-        const wrong = filled.filter((f) => {
-          const n = fieldOf(f);
-          return f.password ? n.text.length !== f.value.length : n.text !== f.value;
-        });
+        const fieldOf = (f) =>
+          now.find((n) => n.nativeEditable && n.ei && n.ei === inputs[f.index].ei) ||
+          now.find((n) => n.bounds === inputs[f.index].bounds) ||
+          now[f.index];
+        const wrong = filled.filter((f) => !matchesValue(fieldOf(f), f));
         if (!wrong.length) {
           verified = true;
           break;
@@ -577,7 +918,16 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
         for (const f of wrong) {
           check();
           const field = fieldOf(f);
+          if (!field) continue;
           onStep(`Retyping ${f.label.toLowerCase()}`);
+          if (field.customInput) {
+            const backKeypad = findKeypad(back);
+            await press(field, back);
+            await sleep(150);
+            if (backKeypad && f.digits) await tapKeypad(f.digits, backKeypad, back, digitsOnly(field.text));
+            else await io.text(f.value);
+            continue;
+          }
           if (io.setText && (await io.setText(field, f.value).then(() => true, () => false))) continue;
           const state = await focusField(field, back);
           if (io.fieldState ? !(state && state.focused) : false) continue; // not selected: never type blind
@@ -587,7 +937,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
         }
       }
       if (changed) {
-        st.screen = { typed: [], submitted: false, switched: false };
+        resetScreen();
         await io.settle(300, 1500);
         continue;
       }
@@ -601,7 +951,15 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       // Press the app's button (positions from a keyboard-free read). Enter only right after a password, when the
       // form has no recognisable button: anywhere else Enter can send a message or submit something else.
       const last = inputs[inputs.length - 1];
-      const button = findButton(current, SUBMIT, last.y) || findButton(current, SUBMIT);
+      let button = submitButton(current, last.y);
+      if (!button) {
+        await sleep(300);
+        const recheck = await read();
+        if (recheck) {
+          current = recheck;
+          button = submitButton(current, last.y);
+        }
+      }
       const lastTyped = st.screen.typed[st.screen.typed.length - 1];
       if (!button && !(lastTyped && lastTyped.secret)) {
         return { ok: false, message: 'Filled in the details, but could not find the button to continue. Press it on the phone.' };
@@ -616,10 +974,55 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
         await press(last, current);
         await io.key(66);
       }
-      st.screen.submitted = true;
-      if (allUsed()) st.done = true;
-      await io.settle(700, 4000);
+      await finishSubmit(current);
       continue;
+    }
+
+    // No text fields on screen, but an on-screen keypad auth step (e.g. 4-digit MPIN/PIN dots or keypad-only phone).
+    const keypadKind = keypad ? looksLikeKeypadAuth(ui) : null;
+    if (keypad && st.done && keypadKind) {
+      // Still sitting on a keypad-only auth screen (e.g. wrong MPIN): wait or report instead of counting 0..9 as signed in.
+      const said = newError(ui);
+      if (said) return { ok: false, message: `Still on the sign-in screen. The app says: “${said.label}”` };
+      if (st.screen.submitted && Date.now() - st.screen.submittedAt <= ANSWER_WAIT_MS) {
+        onStep('Waiting for the app');
+        await io.settle(300, 1500);
+        continue;
+      }
+      return { ok: false, message: 'Still on the sign-in screen. Check the saved details for this account.' };
+    }
+    if (keypadKind && !st.done) {
+      const value = keypadKind === 'secret' ? secret[st.si] : plain[st.pi];
+      if (value) {
+        const digits = normalizeKeypadValue(value.value, ui, null);
+        if (!digits) return { ok: false, unsent: true, message: 'This screen uses a number keypad, but the saved value contains non-digit characters. Sign in on the phone.' };
+        st.clearReads = 0;
+        st.idleSince = 0;
+        const labels = ui.nodes.map((n) => n.label).filter(Boolean);
+        labels.forEach((l) => loginLabels.add(l));
+        if (onLoginScreen) await onLoginScreen(labels);
+        onStep(`Entering ${value.label.toLowerCase()}`);
+        st.screen.before = new Set(labels);
+        await tapKeypad(digits, keypad, ui);
+        if (keypadKind === 'secret') st.si++;
+        else {
+          st.pi++;
+          st.typedPlain.push(value.value);
+        }
+        await sleep(300);
+        const after = await read();
+        const afterKeypad = after && findKeypad(after);
+        const sameKeypadScreen = afterKeypad && after.nodes.some((n) => !n.editable && st.screen.before.has(n.label) && !/^[0-9]$/.test(n.clean));
+        const btn = sameKeypadScreen ? submitButton(after, -1) : null;
+        if (btn) {
+          onStep(allUsed() ? 'Signing in' : 'Continuing');
+          await press(btn, after);
+        }
+        st.screen.submitted = true;
+        st.screen.submittedAt = Date.now();
+        await finishSubmit(after || ui);
+        continue;
+      }
     }
 
     // No text fields on screen.
@@ -632,19 +1035,31 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     // The way into the sign-in comes first: on a welcome screen with a big "Get started" and a small "I already
     // have an account", the small one is the sign-in.
     if (await enterSignIn(ui)) continue;
-    const next = st.advanced < 12 ? findButton(ui, ADVANCE) || findByText(ui, ADVANCE) : null;
+    // Never tap Next/Continue blindly via ADVANCE when the screen already shows an unfilled login form waiting for fields.
+    const pendingLogin = isPendingLogin(ui);
+    const screenSig = ui.nodes.map((n) => `${n.clean}:${n.bounds}`).join('|');
+    const next = !pendingLogin && st.advanced < 12 ? findButton(ui, ADVANCE) || findByText(ui, ADVANCE) : null;
     if (next) {
-      st.idleSince = 0; // acting on a screen: restart the "waiting for the app" clock
-      onStep(`Tapping “${next.clean}”`);
-      st.advanced++;
-      await press(next, ui);
-      await io.settle(300, 2000);
-      continue;
+      if (st.lastAdvanceSig === screenSig && st.lastAdvanceBtn === next.clean) st.sameAdvance++;
+      else {
+        st.sameAdvance = 0;
+        st.lastAdvanceSig = screenSig;
+        st.lastAdvanceBtn = next.clean;
+      }
+      if (st.sameAdvance < 2 && !newError(ui)) {
+        st.idleSince = 0; // acting on a screen: restart the "waiting for the app" clock
+        onStep(`Tapping “${next.clean}”`);
+        st.advanced++;
+        await press(next, ui);
+        prefetched = await waitAfterTap(ui, { maxMs: 1300 });
+        continue;
+      }
     }
     if (!st.idleSince) st.idleSince = Date.now();
-    // Still nothing after a few seconds (not just a splash screen): look further down, then where apps that work
+    // Still nothing after a moment (not a blank splash screen): look further down, then where apps that work
     // without an account keep their sign-in.
-    if (Date.now() - st.idleSince > 3000 && ((await scrollDown(ui)) || (await openAccountArea(ui)))) continue;
+    const waitBeforeExplore = ui.nodes.filter((n) => n.label).length >= 3 ? 800 : 3000;
+    if (Date.now() - st.idleSince > waitBeforeExplore && ((await scrollDown(ui)) || (await openAccountArea(ui)))) continue;
     if (Date.now() - st.idleSince > 30000) return { ok: false, message: 'Could not find a sign-in screen in this app. Sign in on the phone instead.' };
     onStep('Waiting for the app');
     await (io.a11y ? io.settle(120, 400) : io.settle(500, 1500));

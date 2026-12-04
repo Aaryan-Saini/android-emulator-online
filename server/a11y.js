@@ -113,11 +113,11 @@ class A11y {
     return el && (el[ELEMENT_KEY] || el.ELEMENT);
   }
 
-  // Locate a node seen in a screen read. Text fields by their order on screen (a keyboard sliding up moves
-  // them but does not reorder them), buttons by their label, anything else by its exact bounds.
+  // Locate a node seen in a screen read. Native text fields by their order on screen (a keyboard sliding up moves
+  // them but does not reorder them), buttons by their label, custom inputs and anything else by their exact bounds.
   xpathFor(node) {
-    if (node.editable && node.ei) return `(//*[contains(@class,'EditText')])[${node.ei}]`;
-    if (node.label && node.clickable) return `(//*[(@content-desc=${xq(node.label)} or @text=${xq(node.label)}) and @clickable='true'])[1]`;
+    if (node.nativeEditable !== false && node.editable && node.ei) return `(//*[contains(@class,'EditText')])[${node.ei}]`;
+    if (node.label && node.clickable && !node.customInput) return `(//*[(@content-desc=${xq(node.label)} or @text=${xq(node.label)}) and @clickable='true'])[1]`;
     return `//*[@bounds=${xq(node.bounds)}${node.cls ? ` and @class=${xq(node.cls)}` : ''}]`;
   }
 
@@ -157,8 +157,9 @@ class A11y {
     const id = await this.find(this.xpathFor(node));
     if (!id) throw new Error('field not found');
     const focused = await this.call('GET', `/element/${id}/attribute/focused`, null, 5000);
-    const text = await this.call('GET', `/element/${id}/text`, null, 5000);
-    return { focused: String(focused) === 'true', text: typeof text === 'string' ? text : '' };
+    const raw = await this.call('GET', `/element/${id}/text`, null, 5000);
+    const text = typeof raw === 'string' && !(node.showingHint && raw === node.hint) ? raw : '';
+    return { focused: String(focused) === 'true', text };
   }
 
   stop() {
