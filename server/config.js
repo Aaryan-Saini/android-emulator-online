@@ -116,6 +116,12 @@ module.exports = {
   // to Windows while they wait (measured: ~0% CPU, ~0 MB RAM in use), and wake in ~1.5 s when someone arrives.
   WARM_DEVICES: num('WARM_DEVICES', 1),
   FREEZE_SPARE: bool('FREEZE_SPARE', true),
+  // Besides the WARM_DEVICES spares of the kind used last, one frozen spare of every other kind (Standard, Light),
+  // so switching kinds is as fast as staying on one instead of starting a phone from scratch (38 s on a 6-core PC).
+  SPARE_EVERY_KIND: bool('SPARE_EVERY_KIND', true),
+  // Spares get the most recently used apps installed before they are frozen, so opening one of those skips the
+  // install (13-16 s for an 80 MB app on a busy 6-core PC). 0 = off.
+  PREINSTALL_APPS: num('PREINSTALL_APPS', 3),
   // While its tab is in the background, a phone keeps running and streaming this long, so switching back is
   // instant; then it is paused (0% CPU) until the visitor returns. A closed tab pauses it after 3 s.
   PAUSE_HIDDEN_SECONDS: num('PAUSE_HIDDEN_SECONDS', 60),

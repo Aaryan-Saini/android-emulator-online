@@ -112,6 +112,9 @@ async function route(req, res) {
   if (p === '/api/apps' && req.method === 'POST') {
     const name = decodeURIComponent(req.headers['x-file-name'] || 'app.apk');
     const result = await store.createFromUpload(req, name);
+    // It is opened right away: start installing it on a spare phone now, while the browser moves to its page.
+    const meta = result && result.app && store.get(result.app.id);
+    if (meta) sessions.prepareFor(meta);
     return json(res, 201, result);
   }
   if (p === '/api/apps' && req.method === 'GET') {
@@ -146,6 +149,13 @@ async function route(req, res) {
       store.remove(r[1], req.headers['x-owner-key']);
       return json(res, 200, { ok: true });
     }
+  }
+  if (req.method === 'PUT' && (r = m(/^\/api\/apps\/([\w-]+)\/removed$/))) {
+    // Only this PC's own list: visitors from a shared link keep their Remove in their browser.
+    if (!localAdmin(req)) return json(res, 403, { error: 'Only the computer this runs on can change its app list.' });
+    const body = await readJson(req);
+    if (!store.setRemoved(r[1], Boolean(body.removed))) return json(res, 404, { error: 'This app does not exist or was deleted.' });
+    return json(res, 200, { ok: true });
   }
   if ((r = m(/^\/api\/apps\/([\w-]+)\/accounts$/))) {
     if (!store.get(r[1])) return json(res, 404, { error: 'This app does not exist or was deleted.' });

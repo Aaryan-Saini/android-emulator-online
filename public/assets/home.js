@@ -126,9 +126,8 @@
     const apps = await Handset.loadLibrary(); // most recently opened first
     if (seq !== libSeq) return;
     if (!apps.length) {
-      $('apps').replaceChildren();
-      $('library').hidden = true;
-      return Handset.tint(null); // no apps yet: the palette's own colours
+      Handset.renderLibrary(apps, $('apps'), $('library')); // only "Removed apps" (if any) stays to put them back
+      return Handset.tint(null); // no apps on the list: the palette's own colours
     }
     Handset.renderLibrary(apps, $('apps'), $('library'));
 

@@ -30,7 +30,8 @@ function save(meta) {
   writeFileSafe(path.join(dirOf(meta.id), 'meta.json'), JSON.stringify(meta, null, 2));
 }
 
-function listLocal(limit = 200) {
+// Every app, most recently used first (opened, which refreshes its screenshot, or uploaded).
+function byRecentUse() {
   let entries = [];
   try {
     entries = fs.readdirSync(APPS_DIR, { withFileTypes: true });
@@ -43,8 +44,38 @@ function listLocal(limit = 200) {
     const m = get(ent.name);
     if (m) metas.push(m);
   }
-  metas.sort((a, b) => Math.max(b.shotAt || 0, b.createdAt || 0) - Math.max(a.shotAt || 0, a.createdAt || 0));
-  return metas.slice(0, limit).map(publicView);
+  return metas.sort((a, b) => Math.max(b.shotAt || 0, b.createdAt || 0) - Math.max(a.shotAt || 0, a.createdAt || 0));
+}
+
+function listLocal(limit = 200) {
+  return byRecentUse().slice(0, limit).map(publicView);
+}
+
+// The apps most likely to be opened next, for spare phones to install in advance: the most recently used apps, one
+// upload per package (two uploads of one package can't both be installed on a phone).
+function recent(limit = 3) {
+  const seen = new Set();
+  const out = [];
+  for (const m of byRecentUse()) {
+    if (out.length >= limit) break;
+    if (!m.package || m.removedAt || seen.has(m.package)) continue;
+    seen.add(m.package);
+    out.push(m);
+  }
+  return out;
+}
+
+// Taken off the app list with Remove: kept (it can be put back), but never listed again, nor installed in advance
+// on spare phones (2026-12-10: "removed once, it won't be shown again"). Remembered here, not only in one
+// browser, so every browser and window on this PC agrees.
+function setRemoved(id, removed) {
+  const meta = get(id);
+  if (!meta) return null;
+  if (removed && !meta.removedAt) meta.removedAt = Date.now();
+  else if (!removed && meta.removedAt) delete meta.removedAt;
+  else return meta;
+  save(meta);
+  return meta;
 }
 
 function publicView(meta) {
@@ -300,4 +331,4 @@ function saveScreenshot(id, png) {
 
 const installFiles = (meta) => meta.files.map((f) => path.join(dirOf(meta.id), f));
 
-module.exports = { get, listLocal, publicView, createFromUpload, remove, filePath, saveScreenshot, installFiles, validId, ownerAccounts, setAccounts, account, stateFile, rememberLoginTexts, rememberFillMode };
+module.exports = { get, listLocal, recent, setRemoved, publicView, createFromUpload, remove, filePath, saveScreenshot, installFiles, validId, ownerAccounts, setAccounts, account, stateFile, rememberLoginTexts, rememberFillMode };

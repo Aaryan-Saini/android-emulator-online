@@ -1,0 +1,2 @@
+# Scripts that run on the phones (Android) need Unix line endings, also in clones on Windows.
+*.sh text eol=lf

@@ -27,6 +27,7 @@
     "setup": "node scripts/setup.js",
     "start": "node scripts/run.js",
     "live": "node scripts/live.js",
+    "light-arm": "node scripts/light-arm.js",
     "shortcut": "node scripts/shortcut.js",
     "server": "node server/index.js",
     "stop-phones": "node scripts/stop-phones.js"

@@ -229,4 +229,44 @@ async function unpackBundle(bundle, dir) {
   return { base: base.name, info: base.info, files };
 }
 
-module.exports = { badging, extractIcon, unpackBundle };
+// ---------- native code ----------
+
+// The app's native libraries per processor type ({ 'arm64-v8a': { 'libflutter.so': bytes, ... }, ... }), read from
+// the file lists of the APK and its splits.
+async function nativeLibs(files) {
+  const libs = {};
+  for (const file of files) {
+    const zip = await Zip.open(file);
+    try {
+      for (const entry of zip.entries.values()) {
+        const m = /^lib\/([^/]+)\/([^/]+\.so)$/.exec(entry.name);
+        if (m) (libs[m[1]] = libs[m[1]] || {})[m[2]] = entry.size;
+      }
+    } finally {
+      await zip.close();
+    }
+  }
+  return libs;
+}
+
+// How a phone that runs `phoneAbis` (best first, e.g. ['x86_64', 'arm64-v8a']) should run the app.
+// Android picks the first type on the phone's list that the APK has ANY library for, even an incomplete set. Flutter
+// apps built for ARM phones only (flutter build apk --target-platform android-arm64) still carry x86_64 copies of some
+// plugins, so Android picks x86_64 and the app dies at start: its engine, libflutter.so, exists only for arm64-v8a
+// (seen 2026-12-10). So the type is chosen by the app's main library, its largest one (the engine or the app's
+// compiled code): the first type on the phone's list that has it. Native x86_64 stays first whenever it has it.
+// Returns { abi, force, runs }: force = Android would pick another type by itself, so install with --abi; runs = false
+// when no type this phone runs has the main library (the app would crash at start, or not install).
+function abiPlan(libs, phoneAbis) {
+  const types = Object.keys(libs || {});
+  if (!types.length || !phoneAbis || !phoneAbis.length) return { abi: null, force: false, runs: true, needs: [] };
+  let main = null;
+  let mainSize = -1;
+  for (const t of types) for (const [name, size] of Object.entries(libs[t])) if (size > mainSize) [main, mainSize] = [name, size];
+  const needs = types.filter((t) => main in libs[t]);
+  const usable = phoneAbis.filter((a) => libs[a]);
+  const abi = usable.find((a) => main in libs[a]) || null;
+  return { abi, force: Boolean(abi) && abi !== usable[0], runs: Boolean(abi), needs };
+}
+
+module.exports = { badging, extractIcon, unpackBundle, nativeLibs, abiPlan };

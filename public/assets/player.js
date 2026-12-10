@@ -374,6 +374,7 @@
           status.message || (status.position > 0 ? 'Waiting for a free phone' : 'Getting your phone ready'),
           status.message === 'Starting a fresh phone' ? 'This takes about fifteen seconds.'
             : status.message === 'Not enough memory for another phone' ? 'End a phone you are not using, or close another program. This one starts by itself as soon as it fits.'
+            : status.message === 'Starting your other phone first' ? 'Phones start one at a time, so each one starts sooner. This one is next.'
             : status.position > 1 ? `You are number ${status.position} in line.` : status.position === 1 ? 'You are next in line.' : '',
         );
       case 'installing':
@@ -770,6 +771,8 @@
         video.reset();
         toast(msg.text, 6000);
         renderAccounts();
+      } else if (msg.type === 'info') {
+        toast(msg.text, 8000);
       } else if (msg.type === 'login') {
         if (msg.state === 'cancelled') {
           login = null; // stopped (here, or in another tab showing this phone)

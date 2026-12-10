@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const { signIn, typeText, looksSignedOut, grantEverything, keyboardShown } = require('./autologin');
 const appstate = require('./appstate');
+const apk = require('./apk');
 const { newId, log, sleep, readJson, writeFileSafe } = require('./util');
 
 const KEYCODE = { back: 4, home: 3, recents: 187, power: 26, volup: 24, voldown: 25 };
@@ -55,7 +56,7 @@ class Session {
       id: this.id,
       state: this.state,
       message: this.message,
-      position: this.position || 0,
+      position: this.local ? 0 : this.position || 0, // no place in line on this PC: the only other phones are the owner's
       expiresAt: this.expiresAt,
       account: this.signedInAs || null,
       device: this.device ? { name: 'Pixel 7', android: '15' } : null,
@@ -82,12 +83,18 @@ class SessionManager {
   constructor(pool) {
     this.pool = pool;
     this.sessions = new Map();
-    pool.on('change', () => {
+    this.libs = new Map(); // app id -> its native libraries per processor type (see apk.nativeLibs)
+    pool.prepareSpare = (device) => this.preinstall(device);    pool.on('change', () => {
       const { booting, full } = pool.stats();
       for (const s of this.sessions.values()) {
         if (s.state !== 'queued') continue;
         const p = pool.position(s);
-        const message = p > 0 && p <= booting ? 'Starting a fresh phone' : full && s.local ? 'Not enough memory for another phone' : 'Waiting for a free phone';
+        // On this PC every phone ahead in the line is the owner's own (the two-phone page asks for two at once, and
+        // phones start one at a time), so it never says "in line" there.
+        const message = p > 0 && p <= booting ? 'Starting a fresh phone'
+          : full && s.local ? 'Not enough memory for another phone'
+          : s.local ? 'Starting your other phone first'
+          : 'Waiting for a free phone';
         if (p !== s.position || message !== s.message) {
           s.position = p;
           s.message = message;
@@ -115,7 +122,7 @@ class SessionManager {
       // app, or the "New phone" button (fresh) gets a phone of its own. Other visitors' sessions are never touched.
       const kind = cfg.phoneKind(phone);
       const own = this.active().filter((s) => s.local);
-      const left = own.find((s) => s.seen && !s.client && s.app.id === app.id && s.phone === kind);
+      const left = own.find((s) => s.seen && !s.client && s.app.id === app.id && (s.phone === kind || s.movedFrom === kind));
       if (left && !fresh) {
         log('session', `${left.id.slice(0, 6)} opened again`);
         return left;
@@ -176,6 +183,7 @@ class SessionManager {
       signedInAs: s.signedInAs || null,
       maxSize: s.maxSize || null,
       phone: s.phone,
+      movedFrom: s.movedFrom || null,
       local: !!s.local,
     }));
     try {
@@ -194,7 +202,7 @@ class SessionManager {
       if (!app) continue;
       const device = x.serial ? this.pool.adopted(x.serial) : null;
       const s = new Session(app, x.ip, x.phone);
-      Object.assign(s, { id: x.id, createdAt: x.createdAt, expiresAt: x.expiresAt, maxSize: x.maxSize || undefined, local: !!x.local, seen: true });
+      Object.assign(s, { id: x.id, createdAt: x.createdAt, expiresAt: x.expiresAt, maxSize: x.maxSize || undefined, local: !!x.local, seen: true, movedFrom: x.movedFrom || undefined });
       this.sessions.set(s.id, s);
       if (s.expiresAt) s.timers.expire = setTimeout(() => this.end(s, 'Your session reached its time limit.'), Math.max(1000, s.expiresAt - Date.now()));
       this.armIdle(s); // its page reconnects within IDLE_SECONDS, or the phone is freed
@@ -237,7 +245,139 @@ class SessionManager {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(msg));
   }
 
+  // The app's native libraries per processor type, read once per app (see apk.nativeLibs).
+  appLibs(app) {
+    if (!this.libs.has(app.id)) this.libs.set(app.id, apk.nativeLibs(store.installFiles(app)).catch(() => ({})));
+    return this.libs.get(app.id);
+  }
+
+  // ---------- installing apps, ahead of time when possible ----------
+  // Opening an app used to mean installing it first: 13-16 s for an 80 MB app on a busy 6-core PC (2026-12-10).
+  // Spare phones now install the most recently used apps while they wait (preinstall), and a new upload starts
+  // installing on a spare while the browser is still moving to the phone page (prepareFor). Opening such an app is
+  // then only waking the phone and starting the app.
+
+  // Install an app on a phone, once: the same upload on the same phone again finds it there, or joins the install
+  // already under way. A different upload of the same package replaces it. Resolves to { already, joined }.
+  installOn(device, app, plan, { timeout = 10 * 60000 } = {}) {
+    device.installing = device.installing || new Map(); // package -> { appId, promise }
+    device.installedApps = device.installedApps || {}; // package -> app id, finished installs (kept across restarts)
+    if (device.installedApps[app.package] === app.id) return Promise.resolve({ already: true });
+    const current = device.installing.get(app.package);
+    if (current && current.appId === app.id) return current.promise.then((r) => ({ ...r, joined: true }));
+    delete device.installedApps[app.package]; // being replaced: no longer the one this upload installed
+    const before = current ? current.promise.catch(() => {}) : Promise.resolve();
+    const promise = before
+      .then(() => this.installNow(device, app, plan, timeout))
+      .then(() => {
+        device.installedApps[app.package] = app.id;
+        this.pool.save();
+        return { already: false };
+      })
+      .finally(() => {
+        if (device.installing.get(app.package) && device.installing.get(app.package).promise === promise) device.installing.delete(app.package);
+      });
+    device.installing.set(app.package, { appId: app.id, promise });
+    return promise;
+  }
+
+  async installNow(device, app, plan, timeout = 10 * 60000) {
+    const files = store.installFiles(app);
+    const flags = ['-r', '-t', ...(cfg.GRANT_PERMISSIONS ? ['-g'] : []), ...(plan && plan.force ? ['--abi', plan.abi] : [])];
+    const args = files.length > 1 ? ['install-multiple', ...flags, ...files] : ['install', ...flags, files[0]];
+    const { stdout } = await adb(device.serial, args, { timeout });
+    if (!/Success/.test(stdout)) throw Object.assign(new Error(stdout), { stdout });
+  }
+
+  // Which processor type the app installs as on this phone, or null when this kind of phone can't run it.
+  async planFor(device, app) {
+    const abis = await this.pool.deviceAbis(device).catch(() => null);
+    const plan = apk.abiPlan(await this.appLibs(app), abis);
+    return plan.runs ? plan : null;
+  }
+
+  // A spare phone, before it is frozen: install the most recently used apps (PREINSTALL_APPS), newest first. Stops
+  // as soon as someone takes the phone: their own app comes first.
+  async preinstall(device) {
+    if (!(cfg.PREINSTALL_APPS > 0)) return;
+    for (const app of store.recent(cfg.PREINSTALL_APPS)) {
+      if (device.state !== 'ready') return;
+      const plan = await this.planFor(device, app).catch(() => null);
+      if (!plan || device.state !== 'ready') continue;
+      const t0 = Date.now();
+      await this.installOn(device, app, plan, { timeout: 4 * 60000 })
+        .then((r) => !r.already && log('pool', `${device.serial} installed ${app.name} in advance (${((Date.now() - t0) / 1000).toFixed(1)}s)`))
+        .catch((e) => {
+          // adb puts the reason (Failure [INSTALL_FAILED_...]) in its output, not in the error's message.
+          const text = `${e.stdout || ''}\n${e.stderr || ''}\n${e.message}`;
+          const reason = (text.match(/Failure \[[^\]]+\]|INSTALL_[A-Z_]+[^\n]*/) || [text.trim().split('\n').filter(Boolean).pop()])[0];
+          log('pool', `${device.serial} could not install ${app.name} in advance: ${reason}`);
+        });
+    }
+  }
+
+  // A new upload is opened right after it arrives: wake the spare it will most likely get (the kind used last) and
+  // start installing, while the browser moves to the phone page and asks for a phone.
+  prepareFor(app) {
+    const device = this.pool.devices.find((d) => d.state === 'ready' && d.avd === this.pool.spareAvd);
+    if (!device) return;
+    (async () => {
+      await this.pool.resume(device);
+      const plan = await this.planFor(device, app);
+      if (!plan || !this.pool.devices.includes(device)) return;
+      await this.installOn(device, app, plan);
+      log('pool', `${device.serial} has ${app.name} installed for its first opening`);
+    })()
+      .catch(() => {})
+      .finally(() => {
+        // Not taken after all (the page was closed): freeze it again.
+        setTimeout(() => device.state === 'ready' && this.pool.pause(device, { trim: true }), 60000);
+      });
+  }
+
+  // Apps installed in advance that this session doesn't use are removed once its app is running, so the phone holds
+  // only that app (as before). Later, so it doesn't slow the app's first seconds.
+  removeOtherApps(session, device) {
+    clearTimeout(session.timers.tidy);
+    session.timers.tidy = setTimeout(async () => {
+      const others = Object.keys(device.installedApps || {}).filter((pkg) => pkg !== session.app.package && SAFE_NAME.test(pkg));
+      if (!others.length || session.device !== device || session.state === 'ended') return;
+      for (const pkg of others) delete device.installedApps[pkg];
+      this.pool.save();
+      await shell(device.serial, others.map((pkg) => `pm uninstall '${pkg}' >/dev/null 2>&1`).join('; '), { timeout: 60000 }).catch(() => {});
+    }, 20000);
+  }
+
+  // Light phones run x86_64 code only: unlike Standard phones they cannot translate ARM code. An app whose main code
+  // exists only for ARM phones dies at start there and leaves a black screen (seen 2026-12-10), so it opens on the
+  // default kind of phone instead, and the person is told why. `abis` = what the session's kind of phone runs, when
+  // known. Returns true when the session's kind of phone changed.
+  async chooseKind(session, abis) {
+    const fallback = cfg.phoneKind();
+    if (!abis || session.phone === fallback || session.movedFrom) return false;
+    const libs = await this.appLibs(session.app);
+    const plan = apk.abiPlan(libs, abis);
+    if (plan.runs) return false;
+    const there = this.pool.knownAbis(cfg.avdFor(fallback));
+    if (there && !apk.abiPlan(libs, there).runs) return false; // it can't run there either
+    const name = (k) => k[0].toUpperCase() + k.slice(1);
+    const code = plan.needs.every((a) => a.startsWith('arm')) ? 'ARM' : plan.needs.join(' and ');
+    log('session', `${session.id.slice(0, 6)} ${session.app.package} has its main code only for ${plan.needs.join(', ')}; a ${session.phone} phone runs ${abis.join(', ')}, so it gets a ${fallback} phone`);
+    session.info = `${session.app.name} is built for ${code} phones only, which the ${name(session.phone)} phone can't run, so it opens on a ${name(fallback)} phone.`;
+    session.movedFrom = session.phone;
+    session.phone = fallback;
+    this.broadcast(session);
+    if (session.client) {
+      this.broadcast(session, { type: 'info', text: session.info });
+      session.info = null;
+    }
+    this.persistSoon();
+    return true;
+  }
+
   async run(session) {
+    await this.chooseKind(session, this.pool.knownAbis(cfg.avdFor(session.phone)));
+    if (session.state === 'ended') return;
     let device = await this.pool.acquire(session);
     if (session.state === 'ended') return void this.pool.release(device);
     // A phone that stopped while it was being handed over is no longer in the pool: get another.
@@ -247,6 +387,7 @@ class SessionManager {
       if (session.state === 'ended') return void this.pool.release(device);
     }
     session.device = device;
+    session.gotPhoneAt = Date.now();
     log('session', `${session.id.slice(0, 6)} is on ${device.serial}`);
     if (cfg.SESSION_MINUTES > 0) {
       session.expiresAt = Date.now() + cfg.SESSION_MINUTES * 60000;
@@ -265,13 +406,24 @@ class SessionManager {
     device.settingUp = true;
     try {
       this.setState(session, 'installing', `Installing ${app.name}`);
-      const files = store.installFiles(app);
-      const flags = ['-r', '-t', ...(cfg.GRANT_PERMISSIONS ? ['-g'] : [])];
-      const args = files.length > 1 ? ['install-multiple', ...flags, ...files] : ['install', ...flags, files[0]];
+      // Which processor type the app runs as on this phone (see apk.abiPlan). This kind of phone may not run its main
+      // code at all: then, before anything is installed, the session moves to a phone that can.
+      const abis = await this.pool.deviceAbis(device).catch(() => null);
+      const plan = apk.abiPlan(await this.appLibs(app), abis);
+      if (gone()) return;
+      if (!plan.runs && (await this.chooseKind(session, abis))) {
+        if (gone()) return;
+        session.device = null;
+        this.pool.release(device);
+        this.setState(session, 'queued', 'Starting a fresh phone');
+        this.run(session).catch((err) => this.end(session, err.message, true));
+        return;
+      }
+      if (!plan.runs && plan.needs.length) log('session', `${session.id.slice(0, 6)} ${app.package} has its main code only for ${plan.needs.join(', ')} but this phone runs ${(abis || []).join(', ')}; it may not start`);
       const t0 = Date.now();
+      let result;
       try {
-        const { stdout } = await adb(device.serial, args, { timeout: 10 * 60000 });
-        if (!/Success/.test(stdout)) throw Object.assign(new Error(stdout), { stdout });
+        result = await this.installOn(device, app, plan);
       } catch (e) {
         if (gone()) return;
         const text = `${e.stdout || ''} ${e.stderr || ''} ${e.message}`;
@@ -279,17 +431,27 @@ class SessionManager {
         throw new Error(friendlyInstallError(text));
       }
       if (gone()) return;
-      log('session', `${session.id.slice(0, 6)} installed ${app.package} in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+      session.installedAt = Date.now();
+      const waited = ((Date.now() - t0) / 1000).toFixed(1);
+      log('session', `${session.id.slice(0, 6)} ${result.already ? `${app.package} was already installed (in advance)` : `installed ${app.package} in ${waited}s${result.joined ? ' (install started in advance)' : ''}`}${plan.force ? ` (as ${plan.abi})` : ''}`);
 
       this.setState(session, 'launching', `Opening ${app.name}`);
-      // If Wi-Fi was coming up in parallel during APK install on a fresh phone, give it at most a short beat now.
-      if (device.netReady) await Promise.race([device.netReady, sleep(5000)]).catch(() => {});
+      // If Wi-Fi was coming up in parallel during APK install on a fresh phone, give it at most a short beat now
+      // (1 s on a phone woken from a freeze: it is normally online already, the check itself takes 0.2-0.8 s).
+      if (device.netReady) await Promise.race([device.netReady, sleep(device.netWaitMs || 5000)]).catch(() => {});
       if (gone()) return;
       if (session.client) this.startStream(session);
       await this.launch(session, device, { applyAngle: true });
       if (gone()) return;
       this.setState(session, 'running');
+      // How long opening the app took, from the moment it was asked for (the goal: under 5 s).
+      if (!session.openedAt && session.gotPhoneAt) { // not for sessions carried over a restart
+        session.openedAt = Date.now();
+        const secs = (t) => ((t - session.createdAt) / 1000).toFixed(1);
+        log('session', `${session.id.slice(0, 6)} ${app.name} is open, ${secs(session.openedAt)}s after it was asked for (phone after ${secs(session.gotPhoneAt || session.createdAt)}s, installed after ${secs(session.installedAt || session.createdAt)}s)`);
+      }
       this.pool.finishPostLaunch(device);
+      this.removeOtherApps(session, device);
     } finally {
       device.settingUp = false;
       this.pool.maintain();
@@ -743,6 +905,10 @@ class SessionManager {
     clearTimeout(session.timers.pause);
     session.hidden = false;
     this.broadcast(session);
+    if (session.info) {
+      this.broadcast(session, { type: 'info', text: session.info }); // e.g. why it runs on another kind of phone
+      session.info = null;
+    }
     if (session.login) this.broadcast(session, { type: 'login', state: 'working', id: session.login.id, label: session.login.label, step: session.login.step });
     if (session.device) this.wake(session).then(() => session.client === ws && session.state !== 'installing' && this.startStream(session));
 

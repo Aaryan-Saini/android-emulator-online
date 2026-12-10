@@ -74,6 +74,17 @@ addEventListener('pagereveal', (e) => {
 const Handset = (() => {
   const LIB_KEY = 'handset.apps';
   const DISMISSED_KEY = 'handset.dismissed';
+  const SYNCED_KEY = 'handset.dismissed.synced'; // this browser's removals were passed on to this PC's server
+
+  // Tell this PC's server an app was removed or put back (see library.dismiss). From a shared link it is refused,
+  // and this browser's own note is what counts.
+  function syncRemoved(id, removed) {
+    fetch(`/api/apps/${encodeURIComponent(id)}/removed`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ removed }),
+    }).catch(() => {});
+  }
 
   const library = {
     all() {
@@ -90,14 +101,24 @@ const Handset = (() => {
         return new Set();
       }
     },
+    // Remove: the app is kept (it can be put back) but never listed again, even when it is opened again from a
+    // bookmark or a phone tab reloads (2026-12-10). This PC's server remembers it too, so every browser and
+    // window on this PC agrees.
     dismiss(id) {
       const set = library.dismissed();
       set.add(id);
       try {
         localStorage.setItem(DISMISSED_KEY, JSON.stringify([...set].slice(-200)));
       } catch {}
+      syncRemoved(id, true);
     },
+    // Put back.
     undismiss(id) {
+      library.forget(id);
+      syncRemoved(id, false);
+    },
+    // This browser's note only (an app that was deleted for good).
+    forget(id) {
       const set = library.dismissed();
       if (!set.delete(id)) return;
       try {
@@ -105,7 +126,7 @@ const Handset = (() => {
       } catch {}
     },
     add(id, ownerKey) {
-      library.undismiss(id);
+      library.forget(id); // a new upload has a new id; nothing to put back on the server
       const list = library.all().filter((a) => a.id !== id);
       list.unshift({ id, ownerKey, addedAt: Date.now() });
       try {
@@ -115,7 +136,7 @@ const Handset = (() => {
     // Opened an app: it moves to the top of "Your apps" (added if it came from someone's link), keeping its owner
     // key if this browser uploaded it. So the list is a history, most recent first.
     touch(id) {
-      library.undismiss(id);
+      // A removed app stays removed when it is opened again (only Put back lists it again).
       const all = library.all();
       const entry = all.find((a) => a.id === id) || { id, ownerKey: null, addedAt: Date.now() };
       const list = [{ ...entry, openedAt: Date.now() }, ...all.filter((a) => a.id !== id)];
@@ -194,16 +215,22 @@ const Handset = (() => {
   }
 
   let toastTimer;
-  function toast(text, ms = 2600) {
+  // A short message at the bottom. `action` ({ label, run }) adds a button to it, e.g. Undo.
+  function toast(text, ms = 2600, action = null) {
     let t = document.getElementById('toast');
     if (!t) t = el('div', { id: 'toast', class: 'toast', role: 'status' });
     // In full screen only the full-screen element is drawn: show the message inside it.
     const host = document.fullscreenElement || document.body;
     if (t.parentElement !== host) host.append(t);
-    t.textContent = text;
+    const hide = () => t.classList.remove('show');
+    t.replaceChildren(el('span', {}, text));
+    t.classList.toggle('has-action', Boolean(action));
+    if (action) {
+      t.append(el('button', { class: 'toast-action', type: 'button', onclick: () => (hide(), action.run()) }, action.label));
+    }
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+    toastTimer = setTimeout(hide, ms);
   }
 
   async function api(path, opts = {}) {
@@ -238,9 +265,11 @@ const Handset = (() => {
   // ---------- "Your apps": this browser's apps, most recently opened first ----------
   // Shown on the home page and below the phone on the phone page. On localhost, any uploaded apps already on this
   // PC are also included even on a fresh browser opening. Retries brief connection blips during startup/restarts.
+  // The list it returns also carries `removed`: apps taken off it with Remove, kept so they can be put back.
   async function loadLibrary() {
     const saved = library.all();
-    const ids = saved.map((a) => encodeURIComponent(a.id)).join(',');
+    const removedIds = [...library.dismissed()];
+    const ids = [...new Set([...saved.map((a) => a.id), ...removedIds])].slice(0, 200).map(encodeURIComponent).join(',');
     const delays = [250, 500, 800, 1200, 1500];
     let body = null;
     for (let i = 0; ; i++) {
@@ -256,30 +285,68 @@ const Handset = (() => {
     const apps = body.apps || [];
     const found = new Set(apps.map((a) => a.id));
     for (const s of saved) if (!found.has(s.id)) library.remove(s.id);
-    const hidden = library.dismissed();
+    // A removed app that no longer exists anywhere (deleted for good) leaves the Removed list too.
+    for (const id of removedIds) if (!found.has(id)) library.forget(id);
+    let hidden = library.dismissed();
+    if (body.local) {
+      // Once: apps removed in this browser before the server remembered Remove are passed on to it.
+      if (!localStorage.getItem(SYNCED_KEY)) {
+        for (const a of apps) {
+          if (hidden.has(a.id) && !a.removedAt) {
+            syncRemoved(a.id, true);
+            a.removedAt = Date.now();
+          }
+        }
+        try {
+          localStorage.setItem(SYNCED_KEY, '1');
+        } catch {}
+      }
+      // From then on this PC's server decides: removed in any browser or window here = removed in this one, and
+      // put back anywhere = back here too.
+      hidden = new Set(apps.filter((a) => a.removedAt).map((a) => a.id));
+      try {
+        localStorage.setItem(DISMISSED_KEY, JSON.stringify([...hidden]));
+      } catch {}
+    }
     const visible = apps.filter((a) => !hidden.has(a.id));
     const order = new Map(saved.map((s, i) => [s.id, i]));
-    return visible.sort((a, b) => {
+    visible.sort((a, b) => {
       const ia = order.has(a.id) ? order.get(a.id) : 1e9;
       const ib = order.has(b.id) ? order.get(b.id) : 1e9;
       return ia - ib;
     });
+    // Most recently removed first.
+    const localOrder = [...library.dismissed()];
+    const when = (a) => a.removedAt || 0;
+    visible.removed = apps
+      .filter((a) => hidden.has(a.id))
+      .sort((a, b) => when(b) - when(a) || localOrder.indexOf(b.id) - localOrder.indexOf(a.id));
+    return visible;
   }
 
-  // One row per app: Open, Copy link, and Delete (apps uploaded in this browser) or Remove (from this list only:
-  // apps opened from someone's link). `current` marks the app on this page's phone.
+  // One row per app: Open, Copy link and Remove. `current` marks the app on this page's phone.
+  // Remove never loses an app: it moves to "Removed apps" under the list (with Undo right away), from where it can
+  // be put back. Only there, and only for apps uploaded in this browser, can it be deleted for good.
   function renderLibrary(apps, list, section, { current } = {}) {
+    const removed = apps.removed || [];
+    const again = (nextApps, nextRemoved) => renderLibrary(Object.assign(nextApps, { removed: nextRemoved }), list, section, { current });
+    const putBack = (app) => {
+      library.undismiss(app.id);
+      // back in its old place (the list keeps its order; removed apps only hide)
+      const order = library.all().map((a) => a.id);
+      const pos = (a) => (order.includes(a.id) ? order.indexOf(a.id) : 1e9);
+      again([...apps.filter((a) => a.id !== app.id), app].sort((a, b) => pos(a) - pos(b)), removed.filter((a) => a.id !== app.id));
+    };
     list.replaceChildren(
       ...apps.map((app) => {
         const href = `/app/${app.id}`;
         const here = app.id === current;
-        const owned = Boolean(library.ownerKey(app.id));
         // Facts in their own columns (hidden on narrow screens), not one long joined string.
         const facts = [app.versionName && `Version ${app.versionName}`, bytes(app.size), ago(app.createdAt)].filter(Boolean);
-        const drop = (forever = false) => {
-          library.remove(app.id, { forever });
-          list.querySelector(`[data-app="${CSS.escape(app.id)}"]`)?.remove();
-          if (!list.children.length) section.hidden = true;
+        const drop = () => {
+          library.dismiss(app.id); // hidden only: its entry (and the key that can delete it) stays in this browser
+          again(apps.filter((a) => a.id !== app.id), [app, ...removed.filter((a) => a.id !== app.id)]);
+          toast(`Removed ${app.name}. It is kept under Removed apps.`, 6000, { label: 'Undo', run: () => putBack(app) });
         };
         return el(
           'li',
@@ -294,27 +361,59 @@ const Handset = (() => {
               type: 'button',
               onclick: async () => toast((await copy(location.origin + href)) ? 'Link copied. Anyone who opens it gets their own phone.' : 'Could not copy the link'),
             }, 'Copy link'),
-            owned
-              ? el('button', {
-                class: 'btn btn-quiet',
-                type: 'button',
-                onclick: async () => {
-                  if (!confirm(`Delete ${app.name}? Links to it will stop working.`)) return;
-                  try {
-                    await api(`/api/apps/${app.id}`, { method: 'DELETE', headers: { 'X-Owner-Key': library.ownerKey(app.id) || '' } });
-                  } catch (err) {
-                    if (err.status !== 404) return toast(err.message);
-                  }
-                  drop();
-                },
-              }, 'Delete')
-              : el('button', { class: 'btn btn-quiet', type: 'button', title: 'Take it off this list (the app stays available to its link)', onclick: () => drop(true) }, 'Remove'),
+            el('button', { class: 'btn btn-quiet', type: 'button', title: 'Move it to Removed apps (you can put it back)', onclick: drop }, 'Remove'),
             here ? el('span', { class: 'app-here' }, 'On this phone') : el('a', { class: 'btn btn-ghost', href }, 'Open'),
           ),
         );
       }),
     );
-    section.hidden = !apps.length;
+    renderRemoved(section, removed, putBack, (app) => again(apps.slice(), removed.filter((a) => a.id !== app.id)));
+    section.hidden = !apps.length && !removed.length;
+  }
+
+  // "Removed apps": a fold-out under the list. Put back for every app; Delete forever only for apps uploaded in this
+  // browser (the server only lets the uploader delete), after a confirmation.
+  function renderRemoved(section, removed, putBack, gone) {
+    let box = section.querySelector('.removed-apps');
+    if (!removed.length) return box && box.remove();
+    if (!box) {
+      box = el('details', { class: 'removed-apps' }, el('summary', {}), el('ul', { class: 'apps removed-list' }));
+      section.append(box);
+    }
+    box.querySelector('summary').textContent = `Removed apps (${removed.length})`;
+    box.querySelector('ul').replaceChildren(
+      ...removed.map((app) => {
+        const owned = Boolean(library.ownerKey(app.id));
+        return el(
+          'li',
+          { class: 'app-row is-removed', 'data-app': app.id },
+          el('span', { class: 'app-main' }, icon(app, 40), el('span', { class: 'app-text' }, el('strong', {}, app.name), el('span', {}, app.package || ''))),
+          el(
+            'div',
+            { class: 'app-actions always' },
+            owned
+              ? el('button', {
+                class: 'btn btn-quiet btn-danger',
+                type: 'button',
+                onclick: async () => {
+                  if (!confirm(`Delete ${app.name} for good? It is removed from this computer and links to it stop working. This cannot be undone.`)) return;
+                  try {
+                    await api(`/api/apps/${app.id}`, { method: 'DELETE', headers: { 'X-Owner-Key': library.ownerKey(app.id) || '' } });
+                  } catch (err) {
+                    if (err.status !== 404) return toast(err.message);
+                  }
+                  library.remove(app.id);
+                  library.forget(app.id);
+                  gone(app);
+                  toast(`${app.name} was deleted.`);
+                },
+              }, 'Delete forever')
+              : null,
+            el('button', { class: 'btn btn-ghost', type: 'button', onclick: () => (putBack(app), toast(`${app.name} is back in your apps.`)) }, 'Put back'),
+          ),
+        );
+      }),
+    );
   }
 
   // ---------- the app's main colour: the background takes it on ----------

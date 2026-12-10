@@ -7,6 +7,7 @@
 //   --screen=464x1024@180                screen size and density
 //   --no-shortcut                        do not put a shortcut on the desktop (made when setup finishes)
 //   --no-light                           do not add the Light phone (built after the Standard one when possible)
+//   --no-arm                             build the Light phone without ARM translation (see npm run light-arm)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -90,9 +91,22 @@ async function addLightPhone() {
     console.log("\nDownloading the Light phone's Android image (about 1 GB, once)...");
     if (!(await sdkInstall(tool, pkg))) return console.log(`Light phone skipped: the download did not finish. ${how}`);
   }
+  // Google's ATD image has no ARM translation, so apps built only for ARM phones would not start on the Light phone.
+  // Its image gets the Standard phone's translation first (scripts/light-arm.js); without it, Light works as before.
+  let tag = 'google_atd';
+  if (abi === 'x86_64' && !args.includes('--no-arm')) {
+    console.log('\nGiving the Light phone ARM translation, so apps built only for ARM phones run on it too...');
+    try {
+      const arm = require('./light-arm');
+      await arm.buildArmImage({ donor: current.avd, donorMode: current });
+      tag = arm.ARM_TAG;
+    } catch (e) {
+      console.log(`The Light phone gets no ARM translation (${e.message}). To add it later: npm run light-arm`);
+    }
+  }
   console.log('\nBuilding the Light phone (less memory, opens apps faster)...');
   const code = await new Promise((resolve) => {
-    const p = spawn(process.execPath, [__filename, '--tag=google_atd', '--ram=2048', `--avd=${LIGHT_AVD}`, '--as=light', '--no-switch', '--no-shortcut', '--no-light'], { stdio: 'inherit' });
+    const p = spawn(process.execPath, [__filename, `--tag=${tag}`, '--ram=2048', `--avd=${LIGHT_AVD}`, '--as=light', '--no-switch', '--no-shortcut', '--no-light'], { stdio: 'inherit' });
     p.on('exit', resolve);
     p.on('error', () => resolve(1));
   });
@@ -241,6 +255,9 @@ function imageFromConfig() {
   }
 }
 
+// Images made by scripts/light-arm.js: the Light phone with ARM translation (see armFromData).
+let armImage = false;
+
 async function bootOnce(mode) {
   const display = cfg.emulatorDisplayArgs(mode);
   console.log(`Cold-booting with ${mode.gpu} graphics. The first boot takes a few minutes…`);
@@ -283,6 +300,49 @@ async function kill(result) {
     if (process.platform === 'win32') await run('taskkill', ['/PID', String(result.proc.pid), '/T', '/F']).catch(() => {});
     else result.proc.kill('SIGKILL');
   }
+}
+
+// The Light phone with ARM translation (scripts/light-arm.js) keeps the translation in an overlay on the system disk's
+// small "scratch" partition. The emulator attaches that disk read-only, so the overlay's first write fails and that
+// partition stops: its files can still be read, not memory-mapped, and Android's app starter (zygote) fails to load
+// the translation ("Failed to load native bridge implementation: ... phdr mmap failed: I/O error"). So the libraries
+// and programs are copied to /data and mounted over their places (scripts/light-arm-mount.sh), then Android's
+// framework restarts and loads it. The snapshot saved next keeps this running state, so every phone from it has it.
+async function armFromData() {
+  console.log('Loading the ARM translation…');
+  const asRoot = async () => {
+    await adb(serial, ['root'], { timeout: 30000 }).catch(() => {});
+    await adb(serial, ['wait-for-device'], { timeout: 60000 }).catch(() => {});
+    for (let i = 0; i < 60; i++) {
+      if ((await shell(serial, 'id -u', { timeout: 5000 }).catch(() => '')).trim() === '0') return;
+      await sleep(500);
+    }
+    throw new Error('could not get root on the phone');
+  };
+  await asRoot();
+  const local = path.join(os.tmpdir(), `handset-arm-mount-${process.pid}.sh`);
+  fs.writeFileSync(local, fs.readFileSync(path.join(__dirname, 'light-arm-mount.sh'), 'utf8').replace(/\r\n/g, '\n'));
+  try {
+    await adb(serial, ['push', local, '/data/local/tmp/arm-mount.sh'], { timeout: 30000 });
+  } finally {
+    fs.rmSync(local, { force: true });
+  }
+  const out = await shell(serial, 'sh /data/local/tmp/arm-mount.sh 2>&1; rm -f /data/local/tmp/arm-mount.sh', { timeout: 180000 }).catch((e) => `${e.stdout || ''}${e.message}`);
+  if (!/MOUNTED/.test(out)) throw new Error(`could not set up the ARM translation: ${out.trim().split('\n').pop()}`);
+  await shell(serial, 'stop; start', { timeout: 30000 }).catch(() => {});
+  await sleep(8000);
+  const t0 = Date.now();
+  for (;;) {
+    if (Date.now() - t0 > 4 * 60000) throw new Error('Android did not come back after loading the ARM translation');
+    const up = await shell(serial, 'service check activity; getprop sys.boot_completed', { timeout: 8000 }).catch(() => '');
+    if (/: found/.test(up) && /^1\s*$/m.test(up)) break;
+    await sleep(1000);
+  }
+  await asRoot(); // the restart restarts adb's root shell too
+  const loaded = await shell(serial, 'grep -c ndk_translation /proc/$(pidof zygote64)/maps', { timeout: 10000 }).catch(() => '0');
+  if (!(Number(loaded.trim()) > 0)) throw new Error('the ARM translation did not load');
+  await sleep(5000); // let the restarted system settle before the snapshot
+  console.log('ARM translation loaded.');
 }
 
 // Lists this profile as a kind of phone (data/emulator.json "phones"), keeping the default phone listed as "standard".
@@ -338,6 +398,11 @@ async function main() {
     if (!img) throw new Error(`No suitable system image found (API 30+, Google APIs). Install one, e.g.:\n  sdkmanager "${pkg}"`);
   }
   console.log(`System image: ${img.api}/${img.tag}/${img.abi}`);
+  if (fs.existsSync(path.join(cfg.SDK, 'system-images', img.api, img.tag, img.abi, 'handset-arm.json'))) {
+    armImage = true;
+    // Start from the image itself: no changes left over from an earlier build of this profile.
+    for (const f of ['system.img.qcow2', 'vendor.img.qcow2']) fs.rmSync(path.join(avdDir, f), { force: true });
+  }
 
   // Software graphics unless asked: the mode every measurement and fix here was made with, and it needs no graphics
   // card. --gpu=host tries the computer's graphics card (faster on some PCs, but untested here).
@@ -358,6 +423,7 @@ async function main() {
     await kill(result);
   }
   if (!chosen) throw new Error('No graphics mode worked.');
+  if (armImage) await armFromData();
 
   await shell(serial, [
     'settings put system accelerometer_rotation 0',

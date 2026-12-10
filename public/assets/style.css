@@ -584,6 +584,27 @@ html:not(.vt) .hero-device img { animation: power 1200ms 250ms var(--ease) both;
 
 .foot { margin: 64px 0 0; color: var(--muted); font-size: 13.5px; line-height: 1.65; max-width: 62em; }
 
+/* Removed apps: kept under the list, folded away, ready to be put back */
+.removed-apps { margin-top: 28px; }
+.removed-apps summary { display: inline-flex; align-items: center; gap: 8px; padding: 6px 2px; color: var(--muted); font-size: 14px; font-weight: 550; cursor: pointer; list-style: none; border-radius: 8px; transition: color var(--t1) var(--ease); }
+.removed-apps summary::-webkit-details-marker { display: none; }
+.removed-apps summary::before { content: ''; width: 7px; height: 7px; border-right: 1.6px solid currentColor; border-bottom: 1.6px solid currentColor; transform: rotate(-45deg); transition: transform var(--t2) var(--ease); }
+.removed-apps[open] summary::before { transform: rotate(45deg) translate(-2px, -2px); }
+.removed-apps summary:hover { color: var(--text); }
+.removed-apps[open] .removed-list { animation: pop var(--t2) var(--ease); }
+.removed-list { margin-top: 10px; }
+.app-row.is-removed { grid-template-columns: minmax(0, 1fr) auto; } /* no facts column: buttons line up on the right */
+.app-row.is-removed .app-main { opacity: 0.62; }
+.app-row.is-removed:hover .app-main { opacity: 0.85; }
+.app-actions.always > * { opacity: 1; transform: none; }
+.btn-danger:hover { color: var(--danger); }
+
+/* a message with a button (Undo) can be clicked while it shows */
+.toast.has-action { display: flex; align-items: center; gap: 14px; padding: 8px 8px 8px 16px; }
+.toast.show.has-action { pointer-events: auto; }
+.toast-action { flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 8px; background: var(--deck-2); color: var(--text); font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer; transition: background-color var(--t1) var(--ease); }
+.toast-action:hover { background: var(--line-3); }
+
 @media (max-width: 980px) {
   .app-facts { display: none; }
   .app-row { grid-template-columns: minmax(0, 1fr) auto; }

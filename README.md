@@ -53,7 +53,7 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 ### Every screen in one menu
 
 - **Phone or tablet, portrait or landscape.** Tablet gives the phone a common 10-inch screen (800 × 1280), so apps show their tablet layout.
-- **Standard or Light phone.** A Light phone uses about 2.5 GB of memory instead of about 4 GB and opens apps faster.
+- **Standard or Light phone.** A Light phone uses about 2.5 GB of memory instead of about 4 GB and opens apps faster. Both run apps built only for ARM phones.
 - **New phone** opens the app on another phone in a new tab; **Two phones side by side** puts a second phone next to this one.
 
 <p align="center">
@@ -73,8 +73,8 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 
 ### Light on the computer that runs it
 
-- A frozen spare phone is kept ready, so a new phone is yours in about 2.5 seconds while the spare uses no CPU.
-- Standard phones nobody is watching are frozen (0% CPU); Light phones only stop their video, because their Wi-Fi doesn't survive a freeze. A crashed phone is replaced on its own, with the app reinstalled.
+- A frozen spare of each kind of phone (Standard and Light) is kept ready, with your three most recently used apps already installed. Opening one of those apps is then only waking the phone and starting the app: about 3 seconds. The spares use no CPU while they wait.
+- Phones nobody is watching are frozen (0% CPU). A crashed phone is replaced on its own, with the app reinstalled.
 - Open as many phones as your memory holds. Phones and sessions survive a server restart.
 
 ## Who it's for
@@ -148,10 +148,11 @@ Measured on an Intel i5-9500 (6 cores) with 32 GB of RAM, no GPU acceleration, o
 | --- | --- | --- |
 | Memory per phone | 3.9 GB | 2.5 GB |
 | App start (a Flutter app) | about 2 s | about 1.1 s |
-| New phone (frozen spare ready) | about 2.5 s | |
+| Open a recently used app (spare ready, app installed in advance) | | about 3 s |
+| Open a new upload (spare ready; install starts as the upload finishes) | | about 7 s for an 80 MB app |
 | Switch to an account signed in before | about 4 s | |
 | Scrolling a list, typical frame | about 22 ms | |
-| Phone nobody is watching | 0% CPU, frozen | keeps running, video stopped |
+| Phone nobody is watching | 0% CPU, frozen | 0% CPU, frozen |
 
 Two phones busy at the same time on 6 cores roughly triples frame times. By default you can open as many phones as memory holds; for the smoothest single phone, set `MAX_DEVICES=1`.
 
@@ -188,7 +189,7 @@ flowchart LR
 
 **Two phones side by side.** Each phone has its own account and its own app: click a phone's app name to show another app from your history on it. The **×** in a phone's corner closes that phone and carries on with the other one as a single phone, without restarting it.
 
-**Your apps.** Every app you open is listed on the home page and below the phone, most recent first. Scroll down on the phone page to switch apps.
+**Your apps.** Every app you open is listed on the home page and below the phone, most recent first. Scroll down on the phone page to switch apps. **Remove** takes an app off the list for good: it stays off even if you open it again, in every browser on this computer, and spare phones stop installing it in advance. The app itself is kept under "Removed apps" (folded away below the list), where **Put back** returns it.
 
 **Several phones at once.** Each app you open, and each extra tab while the first is still open, gets its own phone, as many as your computer's memory holds. Reopening a tab you just closed continues that phone.
 
@@ -268,11 +269,13 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 | `HOST` | `127.0.0.1` | Who can open it: only this computer. `0.0.0.0` opens it to your network (anyone on the same Wi-Fi) |
 | `MAX_DEVICES` | `0` | Phones that may run at once. `0` = as many as memory allows |
 | `MEMORY_RESERVE_MB` | `2048` | Memory always left free for Windows and other programs when `MAX_DEVICES` is `0` |
-| `WARM_DEVICES` | `1` | Spare phones kept ready (frozen while they wait, see `FREEZE_SPARE`) |
-| `DEFAULT_PHONE` | `standard` | Kind of phone you get unless you choose, and the kind kept as a spare |
+| `WARM_DEVICES` | `1` | Spare phones kept ready of the kind used last (frozen while they wait, see `FREEZE_SPARE`) |
+| `SPARE_EVERY_KIND` | `true` | Also keep one frozen spare of every other kind, so switching between Standard and Light doesn't start a phone from scratch |
+| `PREINSTALL_APPS` | `3` | Most recently used apps each spare installs before it is frozen. `0` = off |
+| `DEFAULT_PHONE` | `standard` | Kind of phone you get unless you choose |
 | `SESSION_MINUTES` | `0` | Maximum session length. `0` means no limit |
 | `IDLE_SECONDS` | `120` | Shut a phone down this long after its tab closes |
-| `PAUSE_HIDDEN_SECONDS` | `60` | A phone whose tab is in the background keeps running this long, then its video stops and (Standard phones) it is frozen |
+| `PAUSE_HIDDEN_SECONDS` | `60` | A phone whose tab is in the background keeps running this long, then its video stops and it is frozen |
 | `MAX_SESSIONS_PER_IP` | `2` | Phones per visitor through a shared address (no limit on the computer it runs on) |
 | `MAX_UPLOAD_MB` | `1024` | Largest upload |
 | `VIDEO_MAX_SIZE` / `VIDEO_MIN_SIZE` | `1024` / `640` | Stream size limits (long edge, px). `720` is smoother on slower machines |
@@ -293,8 +296,9 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 <br>
 
 - `npm run live` runs the server in its own minimized window (on Windows; elsewhere in the background, logging to `data/logs/server.log`), so it keeps going after the terminal closes. `npm start` runs it in the current terminal instead. Both restart the server if it stops, and phones keep running across restarts. `npm run live -- stop` stops everything (or `Ctrl+C` on `npm start`, then `npm run stop-phones`).
-- `npm run setup -- --force` rebuilds the phone snapshot. Phones are 464×1024 (the largest size the video is ever sent at) with the same app layout as a Pixel 7, 3 GB of memory and 3 cores, drawn in software. Options: `--gpu=host` (use your graphics card instead: can be faster, but less tested), `--screen=WxH@dpi`, `--ram=MB`, `--cores=N`, `--api=LEVEL`, `--tag=IMAGE`, `--avd=NAME` (build a separate profile while phones are running), `--no-switch`, `--no-light`, `--no-shortcut`.
+- `npm run setup -- --force` rebuilds the phone snapshot. Phones are 464×1024 (the largest size the video is ever sent at) with the same app layout as a Pixel 7, 3 GB of memory and 3 cores, drawn in software. Options: `--gpu=host` (use your graphics card instead: can be faster, but less tested), `--screen=WxH@dpi`, `--ram=MB`, `--cores=N`, `--api=LEVEL`, `--tag=IMAGE`, `--avd=NAME` (build a separate profile while phones are running), `--no-switch`, `--no-light`, `--no-arm`, `--no-shortcut`.
 - **Light phones** (Google's slim ATD test image) are built by `npm run setup` right after the Standard phone, downloading the image with `sdkmanager` if it is missing, so the Phone menu offers Standard and Light. `npm run setup -- --no-light` skips it; running `npm run setup` again later adds it.
+- **ARM apps on the Light phone.** Google's ATD image can't run apps whose code is built only for ARM phones (for example a Flutter app built with `--target-platform android-arm64`); the Standard phone can, through Google's ARM translation. Setup copies that translation from the Standard phone into a new Light image (`system-images/android-35/google_atd_arm/x86_64` in your SDK), so both phones run ARM apps. Light phones built before this: run `npm run light-arm` once (about 6 minutes, your current Light phone keeps working meanwhile), then restart. `--no-arm` on setup skips it. If a Light phone ever can't run an app's code, the app opens on a Standard phone instead and the page says why.
 
 </details>
 
@@ -305,7 +309,8 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 ```text
 server/index.js      web server, routes, WebSocket
 server/pool.js       phones: start, hand out, freeze, wake, replace, wall off from the computer
-server/sessions.js   one phone session: install, launch, stream, sign in, screen size
+server/winctl.js     freezes and wakes phone processes on Windows in milliseconds
+server/sessions.js   one phone session: install (or find it installed in advance), launch, stream, sign in, screen size
 server/autologin.js  reads the screen and fills sign-in forms
 server/scrcpy.js     video stream and touch/keyboard input
 server/apk.js        reads app name, icon and package from uploads
@@ -313,7 +318,7 @@ server/store.js      uploaded apps and their test accounts (data/apps/)
 server/crashinfo.js  explains phone crashes
 public/              home page (index.html), phone page (app.html), two phones (duo.html)
 public/assets/       styles, scripts and self-hosted fonts
-scripts/             setup, live/stop, desktop shortcut
+scripts/             setup, live/stop, desktop shortcut, ARM translation for the Light phone
 vendor/              scrcpy-server, accessibility helper, test photos
 ```
 
