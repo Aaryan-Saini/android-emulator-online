@@ -5,7 +5,7 @@ const { adb, shell, screencap } = require('./adb');
 const { ScrcpyStream, MSG } = require('./scrcpy');
 const fs = require('fs');
 const path = require('path');
-const { signIn, typeText, looksSignedOut, grantEverything, keyboardShown } = require('./autologin');
+const { signIn, typeText, looksSignedOut, onSignInScreen, grantEverything, keyboardShown } = require('./autologin');
 const appstate = require('./appstate');
 const apk = require('./apk');
 const { newId, log, sleep, readJson, writeFileSafe } = require('./util');
@@ -216,6 +216,7 @@ class SessionManager {
           Object.assign(s, { state: 'running', signedInAs: x.signedInAs });
           log('session', `${s.id.slice(0, 6)} restored on ${device.serial} after a restart`);
           if (!device.paused) this.useAngle(s); // phones from before GUEST_ANGLE: from the app's next start
+          if (!device.paused) this.warmSignIn(s, device); // a sign-in right after a restart starts at once too
         } else {
           s.state = 'installing';
           resume.push([s, () => this.setup(s)]); // was still installing or opening the app: finish that
@@ -300,7 +301,11 @@ class SessionManager {
   // as soon as someone takes the phone: their own app comes first.
   async preinstall(device) {
     if (!(cfg.PREINSTALL_APPS > 0)) return;
+    // While someone waits for a phone or an app is opening, this waits: that gets the whole PC (2026-12-11: advance
+    // installs on a spare slowed a Light phone's start, install and app start by about 30 s together).
+    const opening = () => this.pool.waiters.length > 0 || this.pool.devices.some((d) => d.state === 'busy' && d.settingUp);
     for (const app of store.recent(cfg.PREINSTALL_APPS)) {
+      while (opening() && device.state === 'ready') await sleep(1000);
       if (device.state !== 'ready') return;
       const plan = await this.planFor(device, app).catch(() => null);
       if (!plan || device.state !== 'ready') continue;
@@ -432,10 +437,17 @@ class SessionManager {
       }
       if (gone()) return;
       session.installedAt = Date.now();
+      // The sign-in helper (reads screens in ~0.15 s instead of ~2 s) installs and starts now, while the app opens,
+      // instead of after: it took 5-8 s, and a sign-in pressed right after the app opened went without it (2026-12-11).
+      if (this.pool.startHelper) this.pool.startHelper(device);
       const waited = ((Date.now() - t0) / 1000).toFixed(1);
       log('session', `${session.id.slice(0, 6)} ${result.already ? `${app.package} was already installed (in advance)` : `installed ${app.package} in ${waited}s${result.joined ? ' (install started in advance)' : ''}`}${plan.force ? ` (as ${plan.abi})` : ''}`);
 
       this.setState(session, 'launching', `Opening ${app.name}`);
+      // A new phone finishes its own setup alongside the install (pool.waitForBoot); the app runs only after it,
+      // once the phone is walled off from this PC.
+      if (device.setupDone) await device.setupDone.catch(() => {});
+      if (gone()) return;
       // If Wi-Fi was coming up in parallel during APK install on a fresh phone, give it at most a short beat now
       // (1 s on a phone woken from a freeze: it is normally online already, the check itself takes 0.2-0.8 s).
       if (device.netReady) await Promise.race([device.netReady, sleep(device.netWaitMs || 5000)]).catch(() => {});
@@ -443,7 +455,9 @@ class SessionManager {
       if (session.client) this.startStream(session);
       await this.launch(session, device, { applyAngle: true });
       if (gone()) return;
+      session.freshApp = true; // just installed and opened: signed out, on its first screen (see loginAs)
       this.setState(session, 'running');
+      this.warmSignIn(session, device);
       // How long opening the app took, from the moment it was asked for (the goal: under 5 s).
       if (!session.openedAt && session.gotPhoneAt) { // not for sessions carried over a restart
         session.openedAt = Date.now();
@@ -494,6 +508,10 @@ class SessionManager {
     return Boolean(device.emptyHome);
   }
 
+  // After Back or Home on such a phone, the app is brought back at once with the home screen's own "open app" signal.
+  // If the app is still in front (Back went to its previous screen), Android ignores it, like tapping the icon of an
+  // open app; if Back closed it, it returns where it was instead of starting over. Before (2026-12-11): a 0.9 s wait
+  // and a check showed the black placeholder for about a second, and reopening could restart the app's screen.
   keepAppInFront(session) {
     const device = session.device;
     if (!device || session.state !== 'running') return;
@@ -501,9 +519,16 @@ class SessionManager {
     session.timers.front = setTimeout(async () => {
       if (session.device !== device || session.state !== 'running' || session.login) return;
       if (!(await this.hasEmptyHome(device))) return;
-      const top = await shell(device.serial, 'dumpsys activity activities | grep -m1 topResumedActivity', { timeout: 8000 }).catch(() => '');
-      if (/EmptyHomeActivity/.test(top) || !/ActivityRecord/.test(top)) this.launch(session).catch(() => {});
-    }, 900);
+      this.bringToFront(session).catch(() => {});
+    }, 250);
+  }
+
+  async bringToFront(session) {
+    const { app, device } = session;
+    if (!device || !SAFE_NAME.test(app.package)) return;
+    if (!(app.activity && SAFE_NAME.test(app.activity))) return this.launch(session);
+    // NEW_TASK | RESET_TASK_IF_NEEDED with MAIN/LAUNCHER: exactly what tapping the app's icon sends.
+    await shell(device.serial, `am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -f 0x10200000 -n '${app.package}/${app.activity}' >/dev/null 2>&1`, { timeout: 15000 });
   }
 
   async launch(session, device = session.device, { applyAngle = false } = {}) {
@@ -646,6 +671,26 @@ class SessionManager {
     };
   }
 
+  // What a sign-in needs from the phone, fetched in the background once the app is open, so pressing "Sign in as"
+  // starts at once (it took about 2 s before the first step): the app's permission list, root, the screen size.
+  warmSignIn(session, device) {
+    const pkg = session.app.package;
+    if (!SAFE_NAME.test(pkg) || !device) return;
+    const serial = device.serial;
+    grantEverything(serial, pkg).catch(() => {}); // reads the permission list once; granting waits for a sign-in
+    if (device.root === undefined) appstate.hasRoot(serial).then((r) => device.root === undefined && (device.root = r)).catch(() => {});
+    if (!device.display) {
+      shell(serial, 'wm size', { timeout: 10000 })
+        .then((out) => {
+          const sizes = out.match(/\d+x\d+/g);
+          if (!sizes || device.display) return;
+          const [w, h] = sizes[sizes.length - 1].split('x').map(Number);
+          device.display = { w, h };
+        })
+        .catch(() => {});
+    }
+  }
+
   // Stop pressed while signing in: the sign-in stops at its next step (it checks `current()`), and the app stays as it
   // is so the visitor can carry on by hand.
   cancelLogin(session) {
@@ -687,6 +732,19 @@ class SessionManager {
     try {
       if (stopping) await stopping;
       await session.stateBusy; // a background save of the previous account may still be running
+      // The helper reads the screen in ~0.15 s instead of ~2 s. A sign-in pressed while it is still starting waits for it
+      // (up to 15 s) instead of crawling along without it; one that failed to start is tried again.
+      const dev = session.device;
+      if (!(dev.a11y && dev.a11y.ready)) {
+        const starting = dev.a11yStarting ? dev.a11yStart : this.pool.startHelper(dev, true);
+        if (starting) {
+          step('Getting the fast sign-in ready');
+          const th = Date.now();
+          await Promise.race([starting, sleep(15000)]).catch(() => {});
+          if (!current()) return;
+          log('session', `${session.id.slice(0, 6)}   waited ${((Date.now() - th) / 1000).toFixed(1)}s for the sign-in helper (${dev.a11y && dev.a11y.ready ? 'ready' : 'not ready; signing in without it'})`);
+        }
+      }
       if (session.device.root === undefined) session.device.root = await appstate.hasRoot(serial);
       const root = session.device.root;
       const startCmd = app.activity && SAFE_NAME.test(app.activity) ? `am start -W -n '${pkg}/${app.activity}' >/dev/null 2>&1` : `monkey -p '${pkg}' -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1`;
@@ -750,6 +808,20 @@ class SessionManager {
         io: withIo,
         prepare: async () => {
           const tp = Date.now();
+          // Just installed and opened, and not touched since: it is already signed out and on its first screen, so it
+          // isn't cleared and reopened (about 3 s). Only once: a retry starts from a clean app.
+          const fresh = session.freshApp && !session.touched && !(root && fs.existsSync(baseline));
+          session.freshApp = false;
+          // Or it already shows its sign-in screen (one quick read with the helper): nobody is signed in, so there is
+          // nothing to clear either. Saves about 2.3 s (clearing 0.7 s, reopening 1.6 s, measured 2026-12-11).
+          const onLogin = !fresh && (await onSignInScreen(serial, pkg, app.loginTexts || [], withIo.a11y).catch(() => false));
+          if (fresh || onLogin) {
+            await shell(serial, `settings put secure show_ime_with_hard_keyboard 0; ${grants}`, { timeout: 30000 }).catch(() => {});
+            device.granted.add(pkg);
+            phase(fresh ? 'app was freshly opened; signing in on it at once' : 'app is already on its sign-in screen; signing in on it at once', tp);
+            prepared = Date.now();
+            return;
+          }
           const homeSent = homeNow();
           if (root && fs.existsSync(baseline)) await appstate.restore(serial, pkg, baseline, { homeSent }); // skips intro screens
           else if (root) await appstate.wipe(serial, pkg, { homeSent });
@@ -828,18 +900,33 @@ class SessionManager {
   async setDisplay(session, size, orient) {
     const device = session.device;
     if (!device || session.state !== 'running') return;
-    const cmds = [];
+    // No window/transition animations (phones started before this was set at start, see pool.waitForBoot).
+    const cmds = ['settings put global window_animation_scale 0', 'settings put global transition_animation_scale 0'];
     if (size === 'tablet') cmds.push(`wm size ${TABLET.size}`, `wm density ${TABLET.density}`);
     else if (size === 'phone') cmds.push('wm size reset', 'wm density reset');
     if (orient === 'portrait' || orient === 'landscape') {
       cmds.push('settings put system accelerometer_rotation 0', `settings put system user_rotation ${orient === 'landscape' ? 1 : 0}`);
     }
-    if (!cmds.length) return;
+    if (cmds.length === 2) return; // nothing asked beyond the animation settings
+    const t0 = Date.now();
     await this.wake(session);
     if (session.device !== device) return;
     await shell(device.serial, cmds.join('; '), { timeout: 15000 });
     session.display = { size: size || (session.display && session.display.size) || 'phone', orient: orient || (session.display && session.display.orient) || 'portrait' };
-    log('session', `${session.id.slice(0, 6)} screen: ${session.display.size}, ${session.display.orient}`);
+    log('session', `${session.id.slice(0, 6)} screen: ${session.display.size}, ${session.display.orient} (applied in ${((Date.now() - t0) / 1000).toFixed(1)}s)`);
+    session.displayAt = t0; // the video's next new size says when it showed (see startStream)
+    // Some apps lock the screen's orientation (seen 2026-12-11: an app allowing only landscape on tablets). Then nothing turns,
+    // which looked like a hang: say so instead.
+    if (orient === 'portrait' || orient === 'landscape') {
+      setTimeout(() => {
+        const sz = session.stream && session.stream.size;
+        if (!sz || session.device !== device || session.state !== 'running') return;
+        const shown = sz.w > sz.h ? 'landscape' : 'portrait';
+        if (shown === orient) return;
+        log('session', `${session.id.slice(0, 6)}   ${session.app.package} keeps the screen in ${shown}`);
+        if (session.client) session.client.send(JSON.stringify({ type: 'info', text: `${session.app.name} keeps the screen in ${shown}, so it can't turn to ${orient}.` }));
+      }, 2500);
+    }
     this.broadcast(session); // the page's rulers show the new size
   }
 
@@ -985,7 +1072,13 @@ class SessionManager {
     session.stream = stream;
     let dropping = false;
 
-    stream.on('size', (size) => this.broadcast(session, { type: 'size', ...size }));
+    stream.on('size', (size) => {
+      if (session.displayAt && Date.now() - session.displayAt < 15000) {
+        log('session', `${session.id.slice(0, 6)}   new screen shape on the video ${((Date.now() - session.displayAt) / 1000).toFixed(1)}s after it was asked for`);
+        session.displayAt = 0;
+      }
+      this.broadcast(session, { type: 'size', ...size });
+    });
     stream.on('clipboard', (text) => this.broadcast(session, { type: 'clipboard', text }));
     stream.on('packet', (p) => {
       if (!p.config) session.lastFrameAt = Date.now();
@@ -1053,6 +1146,7 @@ class SessionManager {
 
   onClientMessage(session, m) {
     const s = session.stream;
+    if (['touch', 'key', 'text', 'scroll', 'nav'].includes(m.t) || (m.t === 'clip' && m.paste)) session.touched = true;
     const n = (v, lo, hi) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : lo);
     switch (m.t) {
       case 'touch':
@@ -1078,7 +1172,7 @@ class SessionManager {
         break;
       case 'nav':
         if (!s) break;
-        if (m.k === 'home' && session.device && session.device.emptyHome) this.launch(session).catch(() => {}); // see keepAppInFront
+        if (m.k === 'home' && session.device && session.device.emptyHome) this.bringToFront(session).catch(() => {}); // see keepAppInFront
         else if (KEYCODE[m.k]) s.press(KEYCODE[m.k]);
         if (m.k === 'back' || m.k === 'home') this.keepAppInFront(session);
         else if (m.k === 'rotate') s.simple(MSG.ROTATE);

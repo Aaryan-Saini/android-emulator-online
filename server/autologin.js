@@ -450,6 +450,19 @@ function looksLikeKeypadAuth(ui) {
  * Logged out, logged in, or can't tell? Used after restoring a saved sign-in.
  * loginTexts: labels seen on this app's sign-in screens before.
  */
+// Is the app in front and on its sign-in screen right now (a password box, or the sign-in words seen there before)?
+// One screen read (~0.15 s with the helper). Then a sign-in can start at once instead of clearing and reopening it.
+async function onSignInScreen(serial, pkg, loginTexts = [], a11y = null) {
+  if (!(a11y && a11y.ready)) return false; // only with the fast reader: a slow read would cost what it saves
+  const ui = await readScreen(serial, a11y).catch(() => null);
+  if (!ui || ui.pkg !== pkg) return false;
+  const inputs = ui.nodes.filter((n) => n.editable);
+  if (!inputs.length) return false;
+  if (inputs.some((n) => n.password)) return true;
+  const known = new Set(loginTexts);
+  return ui.nodes.filter((n) => n.label && known.has(n.label)).length >= 3;
+}
+
 async function looksSignedOut(serial, pkg, loginTexts = [], a11y = null) {
   const known = new Set(loginTexts);
   for (let i = 0; i < 3; i++) {
@@ -716,7 +729,9 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     st.screen.submitted = true;
     if (allUsed()) {
       st.done = true;
-      await io.settle(500, 2500);
+      // With the fast reader (~0.15 s a look), just keep looking: waiting for the picture to stop changing meant up to
+      // 2.5 s after the home screen was already there whenever the app showed a spinner (2026-12-11).
+      await (io.a11y ? sleep(150) : io.settle(500, 2500));
     } else {
       prefetched = await waitAfterTap(uiBefore, { maxMs: 1600, minWait: 180 });
     }
@@ -793,7 +808,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
             return { ok: false, message: said ? `${base} The app says: “${said.label}”` : `${base} The app gave no answer. Check the saved details, or finish on the phone.` };
           }
           onStep('Waiting for the app');
-          await io.settle(300, 1500);
+          await (io.a11y ? sleep(200) : io.settle(300, 1500)); // look again every ~0.35 s: the answer is seen at once
           continue;
         }
         resetScreen();
@@ -1027,9 +1042,10 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
 
     // No text fields on screen.
     if (st.done) {
-      // Make sure the form is really gone, not just behind a loading screen.
-      if (++st.clearReads >= 2 || ui.nodes.filter((n) => n.label).length >= 4) return { ok: true, message: '' };
-      await io.settle(400, 1500);
+      // Make sure the form is really gone, not just behind a loading screen. A screen with real content counts at
+      // once; a sparse one (maybe a loader) must stay for three quick looks (~1 s) with the fast reader.
+      if (++st.clearReads >= (io.a11y ? 3 : 2) || ui.nodes.filter((n) => n.label).length >= 4) return { ok: true, message: '' };
+      await (io.a11y ? sleep(250) : io.settle(400, 1500));
       continue;
     }
     // The way into the sign-in comes first: on a welcome screen with a big "Get started" and a small "I already
@@ -1067,4 +1083,4 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
   return { ok: false, message: 'Signing in took too long. Finish it on the phone.' };
 }
 
-module.exports = { signIn, typeText, readScreen, looksSignedOut, grantEverything, shellQuote, keyboardShown, parseHierarchy };
+module.exports = { signIn, typeText, readScreen, looksSignedOut, onSignInScreen, grantEverything, shellQuote, keyboardShown, parseHierarchy };

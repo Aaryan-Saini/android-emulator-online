@@ -117,6 +117,31 @@ async function route(req, res) {
     if (meta) sessions.prepareFor(meta);
     return json(res, 201, result);
   }
+  // The phone settings last chosen on this PC (kind of phone, phone or tablet screen, orientation), so every
+  // browser and window here, the desktop shortcut's included, opens phones the same way (2026-12-11).
+  if (p === '/api/defaults') {
+    const file = path.join(cfg.DATA, 'defaults.json');
+    const read = () => {
+      try {
+        return JSON.parse(fs.readFileSync(file, 'utf8'));
+      } catch {
+        return {};
+      }
+    };
+    if (req.method === 'GET') return json(res, 200, { defaults: localAdmin(req) ? read() : {} });
+    if (req.method === 'PUT') {
+      const site = req.headers['sec-fetch-site'];
+      if (!localAdmin(req) || (site && site !== 'same-origin')) return json(res, 403, { error: 'Only from this computer.' });
+      const body = await readJson(req);
+      const next = read();
+      if (Object.keys(cfg.PHONES).includes(body.phone)) next.phone = body.phone;
+      if (['phone', 'tablet'].includes(body.size)) next.size = body.size;
+      if (['portrait', 'landscape'].includes(body.orient)) next.orient = body.orient;
+      fs.mkdirSync(cfg.DATA, { recursive: true });
+      fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+      return json(res, 200, { defaults: next });
+    }
+  }
   if (p === '/api/apps' && req.method === 'GET') {
     const raw = url.searchParams.get('ids');
     const ids = (raw || '').split(',').filter(store.validId).slice(0, 200);
@@ -149,6 +174,41 @@ async function route(req, res) {
       store.remove(r[1], req.headers['x-owner-key']);
       return json(res, 200, { ok: true });
     }
+  }
+  if (req.method === 'POST' && (r = m(/^\/api\/apps\/([\w-]+)\/accounts\/backup$/))) {
+    // A phone tab closed with unsaved accounts in its Accounts dialog: written to a file in Downloads, the same file
+    // Export makes (it can be loaded again with Import). Browsers can't download or ask anything while a tab closes,
+    // so this PC's server writes it. Only from this PC.
+    if (!localAdmin(req)) return json(res, 403, { error: 'Only the computer this runs on can do this.' });
+    // Only from this site's own pages, never from another website open in the browser (it writes a file).
+    const site = req.headers['sec-fetch-site'];
+    if (site && site !== 'same-origin') return json(res, 403, { error: 'Only from Android Emulator Online itself.' });
+    const meta = store.get(r[1]);
+    if (!meta) return json(res, 404, { error: 'This app does not exist or was deleted.' });
+    const body = await readJson(req);
+    const str = (v, max) => String(v === undefined || v === null ? '' : v).slice(0, max);
+    const accounts = (Array.isArray(body.accounts) ? body.accounts : [])
+      .slice(0, 30)
+      .filter((a) => a && typeof a === 'object' && (a.username || a.password))
+      .map((a) => ({
+        label: str(a.label, 80),
+        username: str(a.username, 200),
+        password: str(a.password, 200),
+        extras: (Array.isArray(a.extras) ? a.extras : []).slice(0, 5).filter((x) => x && typeof x === 'object').map((x) => ({ label: str(x.label, 80), value: str(x.value, 200) })),
+      }));
+    if (!accounts.length) return json(res, 200, { ok: true, saved: 0 });
+    const os = require('os');
+    let dir = path.join(os.homedir(), 'Downloads');
+    if (!fs.existsSync(dir)) dir = path.join(cfg.DATA, 'exports');
+    fs.mkdirSync(dir, { recursive: true });
+    const d = new Date(); // this PC's local time in the name, e.g. "2026-12-11 13.35.08"
+    const two = (n) => String(n).padStart(2, '0');
+    const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}.${two(d.getMinutes())}.${two(d.getSeconds())}`;
+    const file = path.join(dir, `${(meta.name || 'app').replace(/[^\w.-]+/g, '-')}-accounts-unsaved ${stamp}.json`);
+    const out = { handset: 'accounts', version: 1, app: { name: meta.name, package: meta.package }, exportedAt: new Date().toISOString(), unsaved: true, accounts };
+    fs.writeFileSync(file, `${JSON.stringify(out, null, 2)}\n`);
+    log('apps', `${meta.id}: ${accounts.length} unsaved account(s) written to ${file}`);
+    return json(res, 200, { ok: true, saved: accounts.length });
   }
   if (req.method === 'PUT' && (r = m(/^\/api\/apps\/([\w-]+)\/removed$/))) {
     // Only this PC's own list: visitors from a shared link keep their Remove in their browser.

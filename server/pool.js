@@ -272,27 +272,71 @@ class DevicePool extends EventEmitter {
     } catch {}
   }
 
-  // Read-only phones keep their writes in temporary disk images. Phones that were killed hard (crash, power
-  // loss, server killed) leave those behind, a few hundred MB each. Files still in use are locked and skipped.
-  cleanTempFiles() {
+  // What closed phones leave behind, removed after every phone closes (once no phone is starting, see
+  // cleanTempFilesSoon) and when the server starts (2026-12-11: clean up automatically after each phone):
+  //  - their temporary disk images (TMP… in Temp\AndroidEmulator, a few hundred MB each). Files in use are locked
+  //    and skipped, so a running phone's are never touched;
+  //  - the small runCommand_ notes each emulator writes there at start, once that emulator has ended;
+  //  - adb command files over 10 minutes old in this project's phone profiles (tmpAdbCmds);
+  //  - port forwards adb still keeps for phones that are no longer running.
+  // Never touched: accounts and saved sign-ins (data/), uploaded apps, the phone profiles themselves.
+  async cleanTempFiles() {
     const dir = path.join(os.tmpdir(), 'AndroidEmulator');
     let freed = 0;
-    let count = 0;
+    let disks = 0;
+    let notes = 0;
+    let adbFiles = 0;
+    let forwards = 0;
     try {
       for (const name of fs.readdirSync(dir)) {
-        if (!/^TMP[\w]+\.tmp/i.test(name)) continue;
         const file = path.join(dir, name);
+        const owner = name.match(/^runCommand_[a-z](\d+)$/i);
+        if (!/^TMP[\w]+\.tmp/i.test(name) && !(owner && !pidAlive(Number(owner[1])))) continue;
         try {
           const { size } = fs.statSync(file);
           fs.unlinkSync(file);
           freed += size;
-          count++;
+          if (owner) notes++;
+          else disks++;
         } catch {}
       }
-    } catch {
-      return;
+    } catch {}
+    const home = process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
+    for (const avd of new Set(Object.values(cfg.PHONES))) {
+      const cmds = path.join(home, `${avd}.avd`, 'tmpAdbCmds');
+      let names = [];
+      try {
+        names = fs.readdirSync(cmds);
+      } catch {}
+      for (const name of names) {
+        const file = path.join(cmds, name);
+        try {
+          if (Date.now() - fs.statSync(file).mtimeMs < 10 * 60000) continue; // a running phone's, maybe
+          fs.unlinkSync(file);
+          adbFiles++;
+        } catch {}
+      }
     }
-    if (count) log('pool', `removed ${count} leftover emulator temp files (${(freed / 1024 ** 3).toFixed(1)} GB)`);
+    // Port forwards of phones adb no longer has, or that aren't this pool's running phones.
+    const listed = await adb(null, ['forward', '--list'], { timeout: 10000 }).then((r) => r.stdout, () => '');
+    const live = new Set(this.devices.filter((d) => d.state !== 'stopping').map((d) => d.serial));
+    const ours = (serial) => {
+      const port = Number(serial.slice('emulator-'.length));
+      return port >= cfg.BASE_PORT && port <= 5682; // this project's phone ports, never another tool's emulators
+    };
+    for (const line of listed.split(/\r?\n/)) {
+      const [serial, local] = line.trim().split(/\s+/);
+      if (!/^emulator-\d+$/.test(serial || '') || live.has(serial) || !ours(serial)) continue;
+      const ok = await adb(serial, ['forward', '--remove', local], { timeout: 5000 }).then(() => true, () => false);
+      if (ok) forwards++;
+    }
+    const parts = [
+      disks && `${disks} temporary disk file${disks > 1 ? 's' : ''}`,
+      notes && `${notes} start note${notes > 1 ? 's' : ''}`,
+      adbFiles && `${adbFiles} adb command file${adbFiles > 1 ? 's' : ''}`,
+      forwards && `${forwards} port forward${forwards > 1 ? 's' : ''}`,
+    ].filter(Boolean);
+    if (parts.length) log('pool', `cleaned up after closed phones: ${parts.join(', ')} (${(freed / 1024 ** 3).toFixed(2)} GB freed)`);
   }
 
   stats() {
@@ -423,9 +467,18 @@ class DevicePool extends EventEmitter {
           }
           break;
         }
-        if (booting >= MAX_CONCURRENT_BOOTS) break;
+        if (booting >= MAX_CONCURRENT_BOOTS) {
+          // A spare nobody asked for is still starting: it gives way and starts again later, so the phone someone is
+          // waiting for starts now with the whole PC. (2026-12-11: a Light phone waited 66 s behind a Standard
+          // spare, and the app opened 116 s after it was asked for.)
+          const spare = this.devices.find((d) => d.state === 'booting' && !d.forWaiter && !needed.includes(d.avd));
+          if (!spare) break;
+          log('pool', `${spare.serial} (a ${this.kindOf(spare.avd)} spare still starting) stops, so the ${this.kindOf(avd)} phone someone is waiting for starts now`);
+          this.destroy(spare);
+          booting--;
+        }
         booting++;
-        this.boot(avd);
+        this.boot(avd, { forWaiter: true });
       }
       if (this.blocked) {
         if (!wasBlocked) log('pool', `no room for another phone (${(os.freemem() / 1024 ** 3).toFixed(1)} GB free); ${this.waiters.length} waiting`);
@@ -450,6 +503,24 @@ class DevicePool extends EventEmitter {
           }
         }
       }
+    }
+    // Phones still starting that nobody needs any more (the person waiting switched to the other kind, or left):
+    // stopped at once, instead of finishing a start that only takes CPU from the phone that is needed (2026-12-11:
+    // a Light phone waited 30 s for a Standard start abandoned 4 s after it began).
+    const wanted = new Map();
+    for (const w of this.waiters) wanted.set(w.avd, (wanted.get(w.avd) || 0) + 1);
+    for (const avd of this.spareAvds()) {
+      const readyNow = this.devices.filter((d) => d.state === 'ready' && d.avd === avd).length;
+      wanted.set(avd, (wanted.get(avd) || 0) + Math.max(0, this.sparesWanted(avd) - readyNow));
+    }
+    for (const d of this.devices.filter((x) => x.state === 'booting')) {
+      const left = wanted.get(d.avd) || 0;
+      if (left > 0) {
+        wanted.set(d.avd, left - 1);
+        continue;
+      }
+      log('pool', `${d.serial} (${this.kindOf(d.avd)}) is no longer needed while starting; stopping it`);
+      this.destroy(d);
     }
     // Idle phones nobody needs (too many spares, or a spare of a kind no longer kept): shut them down, they only
     // use memory and CPU.
@@ -711,7 +782,9 @@ class DevicePool extends EventEmitter {
     return slot;
   }
 
-  boot(avd = cfg.AVD) {
+  // forWaiter: someone is waiting for this phone (it starts at normal priority and is never stopped for another);
+  // otherwise it is a spare, started at low priority so the phone in use keeps the CPU.
+  boot(avd = cfg.AVD, { forWaiter = false } = {}) {
     const slot = this.freeSlot();
     if (slot >= cfg.MAX_SLOTS) {
       log('pool', 'no free phone slot right now; trying again shortly');
@@ -720,6 +793,7 @@ class DevicePool extends EventEmitter {
       return;
     }
     const device = new Device(slot, avd);
+    device.forWaiter = forWaiter;
     this.devices.push(device);
     const args = [
       '-avd', device.avd,
@@ -747,6 +821,7 @@ class DevicePool extends EventEmitter {
             this.findQemu(device).then((qp) => {
               if (qp) device.qemuPid = qp;
               if (device.state === 'busy') this.setPriority(device, 'PRIORITY_ABOVE_NORMAL');
+              else if (!device.forWaiter) this.setPriority(device, 'PRIORITY_BELOW_NORMAL');
               this.pinCores();
             }).catch(() => {});
           }
@@ -799,24 +874,36 @@ class DevicePool extends EventEmitter {
     this.deviceAbis(device).catch(() => {});
     const atd = this.isAtd(device.avd);
     if (atd) device.keepWifi = true;
-    // Make sure the screen is on, unlocked and upright before anyone sees it, and enable Wi-Fi right away on ATD.
-    await shell(
-      device.serial,
-      [
-        'input keyevent KEYCODE_WAKEUP',
-        'wm dismiss-keyguard',
-        'settings put system accelerometer_rotation 0',
-        'settings put system user_rotation 0',
-        'input keyevent KEYCODE_HOME',
-        ...(atd && !cfg.PHONE_WIFI ? ['svc wifi enable'] : []),
-      ].join('; '),
-      { timeout: 10000 },
-    ).catch(() => {});
-    await Promise.all([
-      this.mobileDataOnly(device),
-      atd ? Promise.resolve() : this.stripExtras(device),
-      this.isolate(device),
-    ]);
+    // The rest of the setup (screen on, unlocked and upright; Wi-Fi; walling apps off from this PC) runs while the
+    // phone is already handed over: whoever waits for it starts installing their app at once, which doesn't run the
+    // app. The app is opened only after this is done (sessions.setup waits for device.setupDone), so it never runs
+    // before it is walled off.
+    const setupStart = Date.now();
+    device.setupDone = (async () => {
+      // Make sure the screen is on, unlocked and upright before anyone sees it, and enable Wi-Fi right away on ATD.
+      await shell(
+        device.serial,
+        [
+          'input keyevent KEYCODE_WAKEUP',
+          'wm dismiss-keyguard',
+          'settings put system accelerometer_rotation 0',
+          'settings put system user_rotation 0',
+          // No window or transition animations: a rotation (and an app opening) switches at once instead of playing
+          // a cross-fade drawn in software, which stuttered and made a rotation feel slow (2026-12-11). Apps' own
+          // animations (animator scale) are left as they are.
+          'settings put global window_animation_scale 0',
+          'settings put global transition_animation_scale 0',
+          'input keyevent KEYCODE_HOME',
+          ...(atd && !cfg.PHONE_WIFI ? ['svc wifi enable'] : []),
+        ].join('; '),
+        { timeout: 10000 },
+      ).catch(() => {});
+      await Promise.all([
+        this.mobileDataOnly(device),
+        atd ? Promise.resolve() : this.stripExtras(device),
+        this.isolate(device),
+      ]);
+    })().catch(() => {}).finally(() => (device.setupSecs = (Date.now() - setupStart) / 1000));
     if (device.state !== 'booting') return;
     if (!device.qemuPid) {
       this.findQemu(device).then((qp) => {
@@ -827,20 +914,25 @@ class DevicePool extends EventEmitter {
     }
     // Start Wi-Fi check + toggle in the background so sessions can install the APK in parallel instead of waiting
     // 15-20 s for Wi-Fi first; sessions await netReady right before opening the app.
-    if (device.keepWifi) {
+    // After the setup (it decides whether the phone keeps Wi-Fi), check its internet; sessions wait for this, briefly.
+    device.netReady = device.setupDone.then(() => {
+      if (!device.keepWifi) return null;
       const tw = Date.now();
-      device.netReady = this.waitForInternet(device, 20000, { kickAfterMs: 1200 }).then((net) => {
+      // A Light phone's own Wi-Fi comes up by itself about 2.6 s after a start (measured 2026-12-10). Switching it
+      // off and on at 1.2 s restarted the connection and made it take 8.3 s (2026-12-11), which the app opening
+      // then waited for; so it is only reconnected if it is still offline after 6 s.
+      return this.waitForInternet(device, 20000, { kickAfterMs: this.ownWifi(device) ? 6000 : 1200 }).then((net) => {
         const secs = ((Date.now() - tw) / 1000).toFixed(1);
         log('pool', `${device.serial} Wi-Fi ${/not working/.test(net) ? `still not working after ${secs}s; handing it over anyway` : `online in ${secs}s`}`);
       });
-    }
+    });
     device.state = 'ready';
     this.setPriority(device, 'PRIORITY_BELOW_NORMAL');
     this.failures = 0;
     const secs = (from, to = Date.now()) => ((to - from) / 1000).toFixed(1);
     // A slow start says which part was slow: launching the program, Android starting, or the setup after it.
-    const parts = Date.now() - device.startedAt > 30000 && device.spawnedAt && device.bootedAt
-      ? ` (launch ${secs(device.startedAt, device.spawnedAt)}s, Android ${secs(device.spawnedAt, device.bootedAt)}s, setup ${secs(device.bootedAt)}s)`
+    const parts = device.spawnedAt && device.bootedAt
+      ? ` (launch ${secs(device.startedAt, device.spawnedAt)}s, Android ${secs(device.spawnedAt, device.bootedAt)}s, root ${secs(device.bootedAt)}s; the rest of its setup runs alongside)`
       : '';
     log('pool', `${device.serial} ready in ${secs(device.startedAt)}s${parts}`);
     this.maintain(); // hands it right away to anyone waiting, or keeps it as a spare
@@ -859,7 +951,7 @@ class DevicePool extends EventEmitter {
   freezeWhenSettled(device, helper) {
     const prep = this.prepareSpare ? Promise.resolve(this.prepareSpare(device)).catch(() => {}) : Promise.resolve();
     if (!cfg.FREEZE_SPARE) return;
-    const settled = Promise.all([helper, device.netReady].filter(Boolean).map((p) => Promise.resolve(p).catch(() => {})));
+    const settled = Promise.all([helper, device.setupDone, device.netReady].filter(Boolean).map((p) => Promise.resolve(p).catch(() => {})));
     // Never frozen in the middle of an install: the install then hangs until its time limit, and every later
     // install on that phone waits behind it (seen 2026-12-10). Advance installs have their own time limit.
     device.freezing = Promise.all([Promise.race([settled, sleep(40000)]), prep])
@@ -907,7 +999,10 @@ class DevicePool extends EventEmitter {
     if (device.a11y && !(again && !device.a11y.ready)) return device.a11yStart || null;
     if (device.a11y) device.a11y.stop();
     device.a11y = new a11y.A11y(device.serial);
-    device.a11yStart = device.a11y.start().catch((e) => log('a11y', `${device.serial} helper not available: ${e.message}`));
+    device.a11yStarting = true; // see sessions.loginAs: a start under way is waited for, not restarted
+    device.a11yStart = device.a11y.start()
+      .catch((e) => log('a11y', `${device.serial} helper not available: ${e.message}`))
+      .finally(() => (device.a11yStarting = false));
     return device.a11yStart;
   }
 
@@ -960,33 +1055,49 @@ class DevicePool extends EventEmitter {
     return found;
   }
 
-  // Close a phone's emulator for good, frozen or stuck: wake it if frozen (a suspended emulator ignores "kill"),
-  // ask it to quit, and force-close what is still running after a few seconds. Its slot stays reserved until then,
-  // so no new phone is started on a port that is still taken.
+  // Close a phone's emulator for good, at once. Phones are disposable (read-only, nothing to save), so there is no
+  // polite "quit" and no waiting: its programs are ended right away, which frees the CPU for the phone replacing it
+  // (switching between Standard and Light, 2026-12-11; the polite quit took 2-10 s while the new phone was starting).
+  // A frozen phone ends the same way. The temporary disk files a hard stop leaves behind are removed once no phone is
+  // starting (cleanTempFilesSoon). Its slot stays reserved until it is gone, so no new phone starts on its port.
   async kill(device) {
     this.reserved.add(device.slot);
     try {
-      let procs = (await this.ourEmulators()).get(device.port) || [];
-      const qemu = procs.find((p) => /^qemu/i.test(p.name));
-      if (qemu) device.qemuPid = device.qemuPid || qemu.pid;
-      if (procs.length) await this.winProcess(device, ['resume']).catch(() => {}); // harmless if it was not frozen
-      await adb(device.serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {});
-      for (let i = 0; i < 65 && procs.length; i++) {
-        await sleep(150);
-        procs = procs.filter((p) => pidAlive(p.pid));
+      // The launcher first, so it doesn't react to its emulator ending; then the emulator itself.
+      const procs = [{ pid: device.pid, name: 'emulator.exe' }, { pid: device.qemuPid, name: 'qemu-system' }].filter((p) => pidAlive(p.pid));
+      if (!device.qemuPid) {
+        // Emulator not identified yet (stopped while starting): look it up, so it is not left running.
+        for (const p of (await this.ourEmulators()).get(device.port) || []) if (!procs.some((x) => x.pid === p.pid)) procs.push(p);
+      }
+      if (!procs.length) {
+        await adb(device.serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {}); // nothing known to end: ask it to quit
+        return;
       }
       for (const p of procs) {
+        try {
+          process.kill(p.pid, 'SIGKILL'); // on Windows: ended at once (also when frozen)
+        } catch {}
+      }
+      for (let i = 0; i < 20 && procs.some((p) => pidAlive(p.pid)); i++) await sleep(100);
+      for (const p of procs.filter((x) => pidAlive(x.pid))) {
         log('pool', `${device.serial} did not close; forcing it (${p.name} ${p.pid})`);
         if (process.platform === 'win32') await run('taskkill', ['/PID', String(p.pid), '/T', '/F']).catch(() => {});
-        else {
-          try {
-            process.kill(p.pid, 'SIGKILL');
-          } catch {}
-        }
       }
+      this.cleanTempFilesSoon();
     } finally {
       this.reserved.delete(device.slot);
     }
+  }
+
+  // Remove stopped phones' leftover temporary disk files, once no phone is starting: a starting phone's new files
+  // may not be open yet, and so not protected by a lock. Files of running (or frozen) phones are locked and skipped.
+  cleanTempFilesSoon() {
+    clearTimeout(this.cleanTimer);
+    this.cleanTimer = setTimeout(() => {
+      if (this.closed) return;
+      if (this.devices.some((d) => d.state === 'booting')) return this.cleanTempFilesSoon();
+      this.cleanTempFiles();
+    }, 5000);
   }
 
   // Write down what is known about a crash in data/logs/crashes.log: Windows' crash record and, when crash dumps

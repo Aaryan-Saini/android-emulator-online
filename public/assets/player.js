@@ -469,7 +469,27 @@
     }
   }
 
+  // This PC's remembered phone settings (see /api/defaults) go first, so every browser here opens phones the same
+  // way. Fetched once; a server that doesn't answer just leaves this browser's own choices.
+  let defaultsLoaded = null;
+  function loadDefaults() {
+    defaultsLoaded = defaultsLoaded || api('/api/defaults').then(({ defaults }) => {
+      if (!defaults) return;
+      if (defaults.phone) prefs.set(PHONE_KEY, defaults.phone);
+      if (!embed && (defaults.size || defaults.orient)) {
+        displayPref = { ...displayPref, ...(defaults.size ? { size: defaults.size } : {}), ...(defaults.orient ? { orient: defaults.orient } : {}) };
+        prefs.set(DISPLAY_KEY, JSON.stringify(displayPref));
+      }
+    }).catch(() => {});
+    return defaultsLoaded;
+  }
+  function saveDefaults(change) {
+    if (embed) return; // the two-phone page's choices are its own
+    api('/api/defaults', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) }).catch(() => {});
+  }
+
   async function ensureSession() {
+    await loadDefaults();
     const saved = sessionStorage.getItem(storeKey);
     if (saved) {
       // Forget it only when the server says it is gone or over. Any other error (the server restarting, a network
@@ -585,6 +605,7 @@
     if (group === 'orient') orientPickedAt = Date.now();
     displayPref = { ...displayPref, [group]: value };
     prefs.set(DISPLAY_KEY, JSON.stringify(displayPref));
+    saveDefaults({ [group]: value });
     send({ t: 'display', [group]: value });
     if (group === 'size') toast(value === 'tablet' ? 'Switching to a tablet screen…' : 'Switching to a phone screen…');
     renderDevice(); // the menu stays open, so size and orientation can both be set
@@ -617,6 +638,7 @@
   async function chooseKind(kind) {
     closeDeviceMenu();
     prefs.set(PHONE_KEY, kind);
+    saveDefaults({ phone: kind });
     if (kind === phoneNow) return;
     toast(`Starting a ${kindName(kind).toLowerCase()} phone with your app…`);
     if (sessionId) await api(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
@@ -1481,6 +1503,9 @@
   async function openEditor({ add = false } = {}) {
     closeMenu();
     $('acctError').hidden = true;
+    $('acctPastePanel').hidden = true; // the paste box starts closed each time
+    $('acctPasteText').value = '';
+    $('acctPasteError').hidden = true;
     editorTouched = false;
     const had = editorCache;
     editorLoaded = Boolean(had);
@@ -1546,6 +1571,26 @@
       .filter((a) => a.label || a.username || a.password);
   }
 
+  // Unsaved accounts: the open Accounts dialog differs from what is saved, or its paste box holds text.
+  function accountsUnsaved() {
+    if (!dialog.open) return false;
+    if ($('acctPasteText').value.trim()) return true;
+    const norm = (list) =>
+      JSON.stringify((list || []).map((a) => [a.label || '', a.username || '', a.password || '', (a.extras || []).filter((x) => x.label || x.value).map((x) => [x.label || '', x.value || ''])]));
+    return norm(collectEditor()) !== norm(editorCache || []);
+  }
+  // Closing the tab or Chrome then hands them to this PC's server, which writes them to a file in Downloads, the
+  // same file Export makes. No question asked (2026-12-11). Browsers can't download anything while a tab closes,
+  // but this small message to the server is let through. Text still in the paste box is included.
+  addEventListener('pagehide', () => {
+    if (!accountsUnsaved()) return;
+    const accounts = collectEditor().map(({ id, ...a }) => a);
+    const known = new Set(accounts.map((a) => a.username.toLowerCase()).filter(Boolean));
+    for (const a of parsePastedAccounts($('acctPasteText').value).accounts) if (!known.has(a.username.toLowerCase())) accounts.push(a);
+    if (!accounts.length) return;
+    navigator.sendBeacon(`/api/apps/${appId}/accounts/backup`, new Blob([JSON.stringify({ accounts })], { type: 'application/json' }));
+  });
+
   // ---------- export / import ----------
   function download(accounts) {
     if (!accounts.length) return toast('There are no accounts to export yet.');
@@ -1570,6 +1615,108 @@
       toast(e.message);
     }
   }
+
+  // Put accounts into the editor. Same username = same account: it is updated. Anything new is added. An empty
+  // blank card (the dialog's starting point) makes way. Returns how many were added and updated.
+  function mergeAccounts(incoming) {
+    editorTouched = true; // keep this on screen if the saved accounts arrive now
+    $('acctEditors').querySelector('.sheet-loading')?.remove();
+    const boxes = [...$('acctEditors').children];
+    const blank = boxes.length === 1 && !collectEditor().length ? boxes[0] : null;
+    if (blank) blank.remove();
+    let added = 0;
+    let updated = 0;
+    let first = null;
+    for (const a of incoming) {
+      const match = a.username && [...$('acctEditors').children].find((b) => b.querySelector('[data-k="username"]').value.trim().toLowerCase() === a.username.toLowerCase());
+      const ed = accountEditor(match ? { ...a, id: match.dataset.id } : a);
+      if (match) {
+        match.replaceWith(ed);
+        updated++;
+      } else {
+        $('acctEditors').append(ed);
+        added++;
+      }
+      first = first || ed;
+    }
+    return { added, updated, first };
+  }
+
+  // ---------- paste a list: one account per line, "name, username, password" ----------
+  // Separated by commas, tabs (rows copied from a spreadsheet) or semicolons. Everything after the username is the
+  // password, so a password may contain the separator. Two values = username and password (the username is also
+  // the name). A heading row like "Name, Username, Password" is skipped. Returns the accounts and the line numbers
+  // that could not be read.
+  function parsePastedAccounts(text) {
+    const accounts = [];
+    const bad = [];
+    let firstLine = true;
+    text.split(/\r?\n/).forEach((raw, i) => {
+      const line = raw.trim();
+      if (!line) return;
+      const isFirst = firstLine;
+      firstLine = false;
+      const sep = ['\t', ',', ';'].find((s) => line.includes(s));
+      if (!sep) return void bad.push(i + 1);
+      const unquote = (s) => s.trim().replace(/^"(.*)"$/, '$1').trim();
+      const cut1 = line.indexOf(sep);
+      const cut2 = line.indexOf(sep, cut1 + 1);
+      let label;
+      let username;
+      let password;
+      if (cut2 >= 0) {
+        label = unquote(line.slice(0, cut1));
+        username = unquote(line.slice(cut1 + 1, cut2));
+        password = unquote(line.slice(cut2 + 1));
+      } else {
+        username = unquote(line.slice(0, cut1));
+        password = unquote(line.slice(cut1 + 1));
+        label = username;
+      }
+      if (isFirst && /name|role/i.test(label) && /user|e-?mail|login|phone/i.test(username) && /pass/i.test(password)) return; // heading row
+      if (!username || !password) return void bad.push(i + 1);
+      accounts.push({ label, username, password, extras: [] });
+    });
+    return { accounts, bad };
+  }
+
+  const pastePanel = $('acctPastePanel');
+  const pasteError = (msg) => {
+    $('acctPasteError').textContent = msg || '';
+    $('acctPasteError').hidden = !msg;
+  };
+  $('acctPaste').addEventListener('click', () => {
+    pastePanel.hidden = !pastePanel.hidden;
+    pasteError('');
+    if (!pastePanel.hidden) {
+      pastePanel.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      $('acctPasteText').focus();
+    }
+  });
+  $('acctPasteCancel').addEventListener('click', () => {
+    pastePanel.hidden = true;
+    $('acctPasteText').value = '';
+    pasteError('');
+  });
+  $('acctPasteAdd').addEventListener('click', () => {
+    if (!editorLoaded) return pasteError('One moment: your saved accounts are still loading.');
+    const { accounts, bad } = parsePastedAccounts($('acctPasteText').value);
+    if (bad.length) {
+      const lines = bad.length > 1 ? `Lines ${bad.slice(0, -1).join(', ')} and ${bad[bad.length - 1]} need` : `Line ${bad[0]} needs`;
+      return pasteError(`${lines} a name, a username and a password, separated by commas.`);
+    }
+    if (!accounts.length) return pasteError('Paste at least one line: name, username, password.');
+    const known = new Set(collectEditor().map((a) => a.username.toLowerCase()).filter(Boolean));
+    const total = collectEditor().length + accounts.filter((a) => !known.has(a.username.toLowerCase())).length;
+    if (total > 30) return pasteError(`That makes ${total} accounts; an app can have up to 30.`);
+    const { added, updated, first } = mergeAccounts(accounts);
+    pastePanel.hidden = true;
+    $('acctPasteText').value = '';
+    pasteError('');
+    first?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    const what = [added && `Added ${added} account${added > 1 ? 's' : ''}`, updated && `updated ${updated}`].filter(Boolean).join(', ');
+    toast(`${what.charAt(0).toUpperCase() + what.slice(1)}. Check them, then press Save accounts.`, 6000);
+  });
 
   $('acctImport').addEventListener('click', () => $('acctImportFile').click());
   $('acctImportFile').addEventListener('change', async () => {
@@ -1607,23 +1754,7 @@
         return toast(e.message);
       }
     }
-    // Same username = same account: update it. Anything new is added.
-    const boxes = [...$('acctEditors').children];
-    const blank = boxes.length === 1 && !collectEditor().length ? boxes[0] : null;
-    if (blank) blank.remove();
-    let added = 0;
-    let updated = 0;
-    for (const a of incoming) {
-      const match = a.username && [...$('acctEditors').children].find((b) => b.querySelector('[data-k="username"]').value.trim().toLowerCase() === a.username.toLowerCase());
-      if (match) {
-        const ed = accountEditor({ ...a, id: match.dataset.id });
-        match.replaceWith(ed);
-        updated++;
-      } else {
-        $('acctEditors').append(accountEditor(a));
-        added++;
-      }
-    }
+    const { added, updated } = mergeAccounts(incoming);
     if (!dialog.open) dialog.showModal();
     toast([added && `${added} added`, updated && `${updated} updated`].filter(Boolean).join(', ') + '. Saving…');
     $('acctForm').requestSubmit();

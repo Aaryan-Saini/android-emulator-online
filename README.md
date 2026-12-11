@@ -15,7 +15,7 @@ Free and self-hosted. It runs on your own computer, and you can share it with ot
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/phone-dark.webp">
-  <img src="docs/phone-light.webp" alt="An Android phone running in the browser, showing a photo in a gallery app, with test accounts to sign in as on the left and the phone's buttons on the right" width="100%">
+  <img src="docs/phone-light.webp" alt="An Android phone running Wikipedia in the browser in dark mode, with test accounts to sign in as on the left and the phone's buttons on the right" width="100%">
 </picture>
 
 </div>
@@ -38,8 +38,9 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 ### Built for testing apps with several roles
 
 - **One-click test accounts.** Save a login for each role (Admin, Front desk, Guest…) and switch between them with one click.
-- **Automatic sign-in.** It signs the app out, reopens it, taps through intro and permission screens, fills the sign-in form and presses the app's own button. It only types into a real sign-in form, checks every value before pressing anything, and **Stop** halts it at once.
-- **Fast switching.** After the first sign-in, switching back to an account restores it in about 4 seconds.
+- **Automatic sign-in.** It fills the sign-in form and presses the app's own button, signing the app out first only when another account is signed in. It taps through intro and permission screens, only types into a real sign-in form, checks every value before pressing anything, and notices the home screen (or a "wrong password") within a third of a second. **Stop** halts it at once.
+- **Fast switching.** After the first sign-in, switching back to an account restores it in about 2 to 3 seconds.
+- **Paste a list of accounts.** One per line, `name, username, password`, or rows copied from a spreadsheet. **Export** and **Import** move them between computers, and closing the tab with unsaved accounts writes them to your Downloads folder, so nothing typed is lost.
 - **Two phones side by side** on one page, each with its own account: test a customer and an admin talking to each other.
 - Drag accounts to reorder them, and export or import them as a file.
 
@@ -52,7 +53,8 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 
 ### Every screen in one menu
 
-- **Phone or tablet, portrait or landscape.** Tablet gives the phone a common 10-inch screen (800 × 1280), so apps show their tablet layout.
+- **Phone or tablet, portrait or landscape.** Tablet gives the phone a common 10-inch screen (800 × 1280), so apps show their tablet layout. Rotation is instant (no animation), and if the app itself only allows one orientation, the page says so.
+- **Remembered.** The kind of phone, screen and orientation you pick are kept for next time, in every browser on this computer.
 - **Standard or Light phone.** A Light phone uses about 2.5 GB of memory instead of about 4 GB and opens apps faster. Both run apps built only for ARM phones.
 - **New phone** opens the app on another phone in a new tab; **Two phones side by side** puts a second phone next to this one.
 
@@ -185,11 +187,13 @@ flowchart LR
 
 **Test accounts.** Click **Add account** beside the phone, give it a name, a username and a password, then switch roles with one click. **Manage accounts** edits them all at once. Accounts can be changed on the computer this runs on, or in the browser that uploaded the app; anyone else only gets the one-click list and never sees a password.
 
-**The Phone menu.** Every phone option sits in one menu in the header, next to **End session**, and your browser remembers your choices for every new phone: Standard or Light, Phone or Tablet, Portrait or Landscape, New phone, Two phones side by side and Copy link. **End session** asks for a second click, so a slip never loses your phone.
+**The Phone menu.** Every phone option sits in one menu in the header, next to **End session**, and this computer remembers your choices for every new phone, in every browser: Standard or Light, Phone or Tablet, Portrait or Landscape, New phone, Two phones side by side and Copy link. **End session** asks for a second click, so a slip never loses your phone.
 
 **Two phones side by side.** Each phone has its own account and its own app: click a phone's app name to show another app from your history on it. The **×** in a phone's corner closes that phone and carries on with the other one as a single phone, without restarting it.
 
 **Your apps.** Every app you open is listed on the home page and below the phone, most recent first. Scroll down on the phone page to switch apps. **Remove** takes an app off the list for good: it stays off even if you open it again, in every browser on this computer, and spare phones stop installing it in advance. The app itself is kept under "Removed apps" (folded away below the list), where **Put back** returns it.
+
+**Tidy.** After every phone closes, its temporary disk files and other leftovers are removed. Your apps, accounts and saved sign-ins are kept.
 
 **Several phones at once.** Each app you open, and each extra tab while the first is still open, gets its own phone, as many as your computer's memory holds. Reopening a tab you just closed continues that phone.
 

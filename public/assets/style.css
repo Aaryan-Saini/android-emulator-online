@@ -897,6 +897,11 @@ body.player:not(.embed) .stage { flex: none; height: calc(100vh - 64px); height:
 .sheet .form-error { margin: 8px 28px 12px; }
 .sheet-foot-left { margin-right: auto; display: flex; gap: 2px; margin-left: -10px; }
 
+.acct-paste { background: var(--drop-bg); border-radius: 14px; box-shadow: 0 0 0 1px var(--line); padding: 14px 16px; margin-bottom: 12px; }
+.acct-paste > label { display: block; font-size: 13.5px; color: var(--text-2); margin-bottom: 8px; }
+.acct-paste-text { height: auto; min-height: 118px; padding: 10px 12px; line-height: 1.55; resize: vertical; font-size: 14px; }
+.acct-paste .form-error { margin: 8px 0 0; }
+.acct-paste-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .acct-edit { background: var(--drop-bg); border-radius: 14px; box-shadow: 0 0 0 1px var(--line); padding: 16px 16px 12px; margin-bottom: 12px; }
 .acct-grid { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 8px 12px; align-items: center; }
 .acct-grid > label { font-size: 13.5px; color: var(--text-2); }

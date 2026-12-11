@@ -103,8 +103,7 @@
     </div>
 
     <div class="assist" id="assist" hidden></div>
-    <p class="meta-line" id="metaLine"></p>
-    <p class="hint">Drag to swipe, type to enter text, right-click to go back, hold <kbd>Ctrl</kbd> and drag to pinch.</p>
+    <p class="meta-line" id="metaLine" hidden></p>
   </main>
 
   <!-- Below the phone (scroll down): this browser's apps, most recently opened first. -->
@@ -120,6 +119,15 @@
         <p>Save a login for each role. Anyone who opens this app's link can switch between them with one click, but only you can see the passwords.</p>
       </div>
       <div class="sheet-body">
+        <div class="acct-paste" id="acctPastePanel" hidden>
+          <label for="acctPasteText">Paste accounts, one per line: name, username, password</label>
+          <textarea class="in acct-paste-text" id="acctPasteText" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="Admin, admin@hotel.com, secret123&#10;Front desk, desk@hotel.com, desk456"></textarea>
+          <p class="form-error" id="acctPasteError" hidden></p>
+          <div class="acct-paste-foot">
+            <button class="btn btn-quiet" id="acctPasteCancel" type="button">Cancel</button>
+            <button class="btn btn-ink" id="acctPasteAdd" type="button">Add accounts</button>
+          </div>
+        </div>
         <div id="acctEditors"></div>
         <button class="btn btn-ghost" id="acctAdd" type="button">Add another account</button>
       </div>
@@ -128,6 +136,7 @@
         <div class="sheet-foot-left">
           <button class="btn btn-quiet" id="acctExport" type="button" title="Download all accounts, with passwords, as a file">Export</button>
           <button class="btn btn-quiet" id="acctImport" type="button" title="Load accounts from an exported file">Import</button>
+          <button class="btn btn-quiet" id="acctPaste" type="button" title="Paste a list of accounts: name, username, password on each line">Paste a list</button>
           <input type="file" id="acctImportFile" accept=".json,application/json" hidden>
         </div>
         <button class="btn btn-quiet" id="acctCancel" type="button">Cancel</button>
