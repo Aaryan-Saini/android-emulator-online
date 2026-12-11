@@ -176,6 +176,7 @@
         this.gotFrame = true;
         screenEl.classList.add('has-frame');
         render();
+        renderStatus(); // also starts a sign-in that was waiting for the app
       }
     },
 
@@ -206,9 +207,31 @@
     },
   };
 
+  // Active: the phone is on screen and this window has focus, so clicks and typing go to it. Inactive: another
+  // window or tab has them, or the tab is in the background; clicking in the window makes it active again.
+  let pendingSignIn = null; // an account clicked while the app was still installing or opening (see signInAs)
+  function renderStatus() {
+    const box = $('phoneStatus');
+    const on = state === 'running' && video.gotFrame;
+    if (on && pendingSignIn && !login) {
+      const id = pendingSignIn;
+      pendingSignIn = null;
+      setTimeout(() => signInAs(id), 400); // let the app's first screen settle
+    }
+    box.hidden = !on;
+    if (!on) return;
+    const active = document.hasFocus() && !document.hidden;
+    box.classList.toggle('is-active', active);
+    $('phoneStatusText').textContent = active ? 'Active' : 'Inactive';
+  }
+  addEventListener('focus', renderStatus);
+  addEventListener('blur', renderStatus);
+  setInterval(renderStatus, 1000); // also follows the phone starting, stopping or reconnecting
+
   document.addEventListener('visibilitychange', () => {
     // Hidden tab: the server stops the video and, after a while, freezes the phone. Shown again: it wakes it.
     send({ t: 'visibility', hidden: document.hidden });
+    renderStatus();
     if (!document.hidden && video.pending) {
       const f = video.pending;
       video.pending = null;
@@ -475,6 +498,8 @@
   function loadDefaults() {
     defaultsLoaded = defaultsLoaded || api('/api/defaults').then(({ defaults }) => {
       if (!defaults) return;
+      savedDefault = defaults;
+      renderDevice(); // the Phone menu shows the default
       if (defaults.phone) prefs.set(PHONE_KEY, defaults.phone);
       if (!embed && (defaults.size || defaults.orient)) {
         displayPref = { ...displayPref, ...(defaults.size ? { size: defaults.size } : {}), ...(defaults.orient ? { orient: defaults.orient } : {}) };
@@ -483,10 +508,19 @@
     }).catch(() => {});
     return defaultsLoaded;
   }
-  function saveDefaults(change) {
-    if (embed) return; // the two-phone page's choices are its own
-    api('/api/defaults', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) }).catch(() => {});
+  // The default is changed only with "Set as default" in the Phone menu; other choices change just this phone.
+  let savedDefault = {};
+  async function saveDefault(change) {
+    try {
+      const { defaults } = await api('/api/defaults', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) });
+      savedDefault = defaults || change;
+      toast(change.phone ? `New phones now open as ${kindName(change.phone)} phones.` : `New phones now open with a ${savedDefault.size} screen, ${savedDefault.orient}.`);
+    } catch (e) {
+      toast(e.message || 'Could not save the default.');
+    }
+    renderDevice();
   }
+  const describeDefault = (d) => [d.phone && kindName(d.phone), d.size, d.orient].filter(Boolean).join(', ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 
   async function ensureSession() {
     await loadDefaults();
@@ -502,9 +536,12 @@
       }
       sessionStorage.removeItem(storeKey);
     }
-    const kind = prefs.get(PHONE_KEY);
+    // A kind picked in this tab (Phone menu) is used as is. Otherwise the server decides: on this PC it opens the
+    // kind marked Default; a visitor's last choice in their own browser is only a hint for it.
     const query = new URLSearchParams();
-    if (kind) query.set('phone', kind);
+    const picked = sessionStorage.getItem(PICKED_KEY);
+    if (picked) query.set('phone', picked);
+    else if (prefs.get(PHONE_KEY)) query.set('pref', prefs.get(PHONE_KEY));
     if (freshPhone) query.set('new', '1');
     const qs = query.toString();
     const { session } = await api(`/api/apps/${appId}/sessions${qs ? `?${qs}` : ''}`, { method: 'POST' });
@@ -516,6 +553,7 @@
   // Kind of phone (Standard or Light), screen (phone or tablet, upright or on its side) and more phones (another
   // tab, two side by side, the link), so the header stays calm: app, accounts, this menu, End session.
   const PHONE_KEY = 'handset.phone';
+  const PICKED_KEY = `handset.picked.${appId}${slot ? `.${slot}` : ''}`; // the kind chosen in this tab, kept over a reload
   const PHONE_LABELS = {
     standard: ['Standard', 'Full Android with status bar and swipe gestures. About 4 GB of memory.'],
     light: ['Light', 'Opens apps faster, about 2.5 GB. No status bar: use the buttons beside the phone.'],
@@ -560,7 +598,11 @@
           el('span', { class: 'kind-text' }, el('strong', {}, kindName(k)), PHONE_LABELS[k] ? el('span', { class: 'kind-desc' }, PHONE_LABELS[k][1]) : null),
         );
         item.insertAdjacentHTML('beforeend', KIND_CHECK);
-        parts.push(item);
+        // The kind new phones open as: marked here, and any other kind can be made the default in one click.
+        const mark = savedDefault.phone === k
+          ? el('span', { class: 'kind-default' }, 'Default')
+          : el('button', { class: 'kind-default is-action', type: 'button', title: `Open new phones as ${kindName(k)}`, onclick: (e) => { e.stopPropagation(); saveDefault({ phone: k }); } }, 'Make default');
+        parts.push(el('div', { class: 'kind-row' }, item, mark));
       }
     }
     if (!embed) {
@@ -605,7 +647,6 @@
     if (group === 'orient') orientPickedAt = Date.now();
     displayPref = { ...displayPref, [group]: value };
     prefs.set(DISPLAY_KEY, JSON.stringify(displayPref));
-    saveDefaults({ [group]: value });
     send({ t: 'display', [group]: value });
     if (group === 'size') toast(value === 'tablet' ? 'Switching to a tablet screen…' : 'Switching to a phone screen…');
     renderDevice(); // the menu stays open, so size and orientation can both be set
@@ -638,7 +679,9 @@
   async function chooseKind(kind) {
     closeDeviceMenu();
     prefs.set(PHONE_KEY, kind);
-    saveDefaults({ phone: kind });
+    try {
+      sessionStorage.setItem(PICKED_KEY, kind);
+    } catch {}
     if (kind === phoneNow) return;
     toast(`Starting a ${kindName(kind).toLowerCase()} phone with your app…`);
     if (sessionId) await api(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
@@ -1171,7 +1214,13 @@
     if (!account) return;
     closeMenu();
     manual = null;
-    if (state !== 'running') return toast('Wait until the app is open, then try again.');
+    if (state !== 'running' || !video.gotFrame) {
+      // Still installing or opening: remembered, and started by itself as soon as the app is on screen.
+      if (['ended', 'missing', 'unsupported'].includes(state)) return toast('This phone is no longer running. Start a new one to sign in.');
+      pendingSignIn = id;
+      return toast(`${account.name} will sign in as soon as ${app ? app.name : 'the app'} opens.`, 6000);
+    }
+    pendingSignIn = null;
     login = { id, label: account.name, state: 'working', step: 'Starting', startedAt: Date.now() };
     render();
     renderAccounts();

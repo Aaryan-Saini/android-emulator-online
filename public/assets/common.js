@@ -216,18 +216,104 @@ const Handset = (() => {
 
   let toastTimer;
   // A short message at the bottom. `action` ({ label, run }) adds a button to it, e.g. Undo.
-  function toast(text, ms = 2600, action = null) {
+  // Messages in the style of Sonner (shadcn/ui's toast): a bold first sentence, any rest softer below; an icon only
+  // for success, warnings and errors (worked out from the words, or given as opts.type). Hovering pauses it and shows
+  // its close button; swiping it to the right dismisses it.
+  const TOAST_ICONS = {
+    success: '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm3.86-9.81a.75.75 0 0 0-1.22-.88l-3.24 4.5-1.6-1.6a.75.75 0 1 0-1.06 1.06l2.22 2.22a.75.75 0 0 0 1.14-.09l3.76-5.21Z" clip-rule="evenodd"/></svg>',
+    warning: '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M8.49 2.86c.66-1.15 2.36-1.15 3.02 0l6.28 10.88c.67 1.15-.17 2.6-1.51 2.6H3.72c-1.34 0-2.18-1.45-1.51-2.6L8.49 2.86ZM10 6a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 10 6Zm0 8a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" clip-rule="evenodd"/></svg>',
+    error: '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-8-5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0v-4.5A.75.75 0 0 1 10 5Zm0 10a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" clip-rule="evenodd"/></svg>',
+  };
+  const toastType = (text) =>
+    /could not|couldn.t|failed|not found|no longer|refused|did not|didn.t|invalid|too large|is not an|not an android/i.test(text) ? 'error'
+      : /^wait|can.t|cannot|keeps the screen|one minute left|one at a time|still loading/i.test(text) ? 'warning'
+        : /^(copied|saved|added|deleted|exported|link copied|done)|is back|was deleted|copied from|new phones now open|^updated/i.test(text) ? 'success'
+          : '';
+  function toast(text, ms = 2600, action = null, opts = {}) {
     let t = document.getElementById('toast');
-    if (!t) t = el('div', { id: 'toast', class: 'toast', role: 'status' });
+    if (!t) t = el('div', { id: 'toast', class: 'toast', role: 'status', 'aria-live': 'polite' });
     // In full screen only the full-screen element is drawn: show the message inside it.
     const host = document.fullscreenElement || document.body;
     if (t.parentElement !== host) host.append(t);
-    const hide = () => t.classList.remove('show');
-    t.replaceChildren(el('span', {}, text));
-    t.classList.toggle('has-action', Boolean(action));
-    if (action) {
-      t.append(el('button', { class: 'toast-action', type: 'button', onclick: () => (hide(), action.run()) }, action.label));
+    const hide = () => {
+      clearTimeout(toastTimer);
+      t.classList.remove('show', 'swiping');
+      t.style.transform = '';
+      t.style.opacity = '';
+    };
+    const type = opts.type || toastType(text);
+    t.dataset.type = type;
+    // First sentence bold, the rest softer underneath.
+    const cut = text.search(/[.!?]\s+\S/);
+    const title = cut > 0 ? text.slice(0, cut + 1) : text;
+    const desc = cut > 0 ? text.slice(cut + 2) : '';
+    const icon = type ? el('span', { class: 'toast-icon' }) : null;
+    if (icon) icon.innerHTML = TOAST_ICONS[type];
+    const close = el('button', { class: 'toast-close', type: 'button', 'aria-label': 'Close', title: 'Close', onclick: hide });
+    close.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+    t.replaceChildren(
+      ...(icon ? [icon] : []),
+      el('span', { class: 'toast-text' }, el('span', { class: 'toast-title' }, title), desc ? el('span', { class: 'toast-desc' }, desc) : null),
+      ...(action ? [el('button', { class: 'toast-action', type: 'button', onclick: () => (hide(), action.run()) }, action.label)] : []),
+      close,
+    );
+    // Hovering keeps it on screen, so a longer message can be read to the end.
+    let left = ms;
+    let since = Date.now();
+    const pause = () => {
+      clearTimeout(toastTimer);
+      left -= Date.now() - since;
+    };
+    const resume = () => {
+      since = Date.now();
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(hide, Math.max(1000, left));
+    };
+    t.onmouseenter = pause;
+    t.onmouseleave = resume;
+    // Swipe to the right to dismiss.
+    t.onpointerdown = (e) => {
+      if (e.target.closest('button')) return;
+      const x0 = e.clientX;
+      let dx = 0;
+      t.setPointerCapture(e.pointerId);
+      t.classList.add('swiping');
+      t.onpointermove = (m) => {
+        dx = Math.max(0, m.clientX - x0);
+        t.style.transform = `translateX(${dx}px)`;
+        t.style.opacity = String(Math.max(0.2, 1 - dx / 220));
+      };
+      t.onpointerup = t.onpointercancel = () => {
+        t.onpointermove = t.onpointerup = t.onpointercancel = null;
+        t.classList.remove('swiping');
+        if (dx > 70) {
+          t.style.transform = 'translateX(120%)';
+          t.style.opacity = '0';
+          setTimeout(hide, 200);
+        } else {
+          t.style.transform = '';
+          t.style.opacity = '';
+        }
+      };
+    };
+    // On the phone page it sits centred just above the phone, between the header and the phone, where the eye
+    // already is. Other pages, small screens and full screen keep it in the top-right corner.
+    const phoneEl = document.getElementById('phone');
+    const anchored = phoneEl && host === document.body && !document.body.classList.contains('compact') && phoneEl.offsetWidth > 0;
+    t.classList.toggle('anchored', !!anchored);
+    t.style.left = t.style.top = '';
+    if (anchored) {
+      const p = phoneEl.getBoundingClientRect();
+      const bar = document.querySelector('header.bar');
+      const barBottom = bar ? bar.getBoundingClientRect().bottom : 0;
+      const w = t.offsetWidth;
+      const h = t.offsetHeight;
+      const x = Math.min(innerWidth - w - 12, Math.max(12, p.left + p.width / 2 - w / 2));
+      t.style.left = `${Math.round(x)}px`;
+      t.style.top = `${Math.round(Math.max(barBottom + 6, p.top - h - 12))}px`;
     }
+    t.classList.remove('show');
+    void t.offsetWidth; // a message replacing another springs in again
     t.classList.add('show');
     clearTimeout(toastTimer);
     toastTimer = setTimeout(hide, ms);

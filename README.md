@@ -54,7 +54,7 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 ### Every screen in one menu
 
 - **Phone or tablet, portrait or landscape.** Tablet gives the phone a common 10-inch screen (800 × 1280), so apps show their tablet layout. Rotation is instant (no animation), and if the app itself only allows one orientation, the page says so.
-- **Remembered.** The kind of phone, screen and orientation you pick are kept for next time, in every browser on this computer.
+- **Remembered.** Press **Make default** next to Standard or Light in the Phone menu, and every new phone on this computer opens as that kind, in every browser. The screen and orientation you pick are kept too.
 - **Standard or Light phone.** A Light phone uses about 2.5 GB of memory instead of about 4 GB and opens apps faster. Both run apps built only for ARM phones.
 - **New phone** opens the app on another phone in a new tab; **Two phones side by side** puts a second phone next to this one.
 
@@ -187,7 +187,7 @@ flowchart LR
 
 **Test accounts.** Click **Add account** beside the phone, give it a name, a username and a password, then switch roles with one click. **Manage accounts** edits them all at once. Accounts can be changed on the computer this runs on, or in the browser that uploaded the app; anyone else only gets the one-click list and never sees a password.
 
-**The Phone menu.** Every phone option sits in one menu in the header, next to **End session**, and this computer remembers your choices for every new phone, in every browser: Standard or Light, Phone or Tablet, Portrait or Landscape, New phone, Two phones side by side and Copy link. **End session** asks for a second click, so a slip never loses your phone.
+**The Phone menu.** Every phone option sits in one menu in the header, next to **End session**: Standard or Light (with **Make default**, so new phones open as that kind), Phone or Tablet, Portrait or Landscape, New phone, Two phones side by side and Copy link. **End session** asks for a second click, so a slip never loses your phone. A small Active or Inactive mark in the middle of the header shows whether your keys go to the phone, and messages appear just above the phone.
 
 **Two phones side by side.** Each phone has its own account and its own app: click a phone's app name to show another app from your history on it. The **×** in a phone's corner closes that phone and carries on with the other one as a single phone, without restarting it.
 

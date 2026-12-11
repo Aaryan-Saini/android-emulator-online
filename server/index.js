@@ -45,6 +45,16 @@ function localAdmin(req) {
   return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
 }
 
+// This PC's remembered phone settings (Phone menu, "Make default").
+const DEFAULTS_FILE = path.join(cfg.DATA, 'defaults.json');
+function readDefaults() {
+  try {
+    return JSON.parse(fs.readFileSync(DEFAULTS_FILE, 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+
 function json(res, status, body) {
   const data = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -120,14 +130,8 @@ async function route(req, res) {
   // The phone settings last chosen on this PC (kind of phone, phone or tablet screen, orientation), so every
   // browser and window here, the desktop shortcut's included, opens phones the same way (2026-12-11).
   if (p === '/api/defaults') {
-    const file = path.join(cfg.DATA, 'defaults.json');
-    const read = () => {
-      try {
-        return JSON.parse(fs.readFileSync(file, 'utf8'));
-      } catch {
-        return {};
-      }
-    };
+    const file = DEFAULTS_FILE;
+    const read = readDefaults;
     if (req.method === 'GET') return json(res, 200, { defaults: localAdmin(req) ? read() : {} });
     if (req.method === 'PUT') {
       const site = req.headers['sec-fetch-site'];
@@ -139,6 +143,7 @@ async function route(req, res) {
       if (['portrait', 'landscape'].includes(body.orient)) next.orient = body.orient;
       fs.mkdirSync(cfg.DATA, { recursive: true });
       fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+      log('defaults', `new phones now open as: ${[next.phone, next.size, next.orient].filter(Boolean).join(', ')}`);
       return json(res, 200, { defaults: next });
     }
   }
@@ -237,7 +242,10 @@ async function route(req, res) {
   if (req.method === 'POST' && (r = m(/^\/api\/apps\/([\w-]+)\/sessions$/))) {
     const app = store.get(r[1]);
     if (!app) return json(res, 404, { error: 'This app does not exist or was deleted.' });
-    const session = sessions.create(app, clientIp(req), url.searchParams.get('phone'), { local: localAdmin(req), fresh: url.searchParams.get('new') === '1' });
+    // The kind asked for; else, on this PC, the kind marked Default in the Phone menu; else the visitor's own last choice.
+    const local = localAdmin(req);
+    const kind = url.searchParams.get('phone') || (local && readDefaults().phone) || url.searchParams.get('pref');
+    const session = sessions.create(app, clientIp(req), kind, { local, fresh: url.searchParams.get('new') === '1' });
     return json(res, 201, { session: session.status() });
   }
   if ((r = m(/^\/api\/sessions\/([\w-]+)$/))) {
