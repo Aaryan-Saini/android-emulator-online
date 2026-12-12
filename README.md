@@ -170,6 +170,7 @@ flowchart LR
 
 - **Phones** are Android emulators that start read-only from one clean snapshot, so every session gets the same fresh phone and nothing is kept. Each phone is walled off from your computer: apps on it can reach the internet, but not the emulator controls, this server or other phones.
 - **Video** comes from [scrcpy](https://github.com/Genymobile/scrcpy) on the phone and is decoded in the browser with WebCodecs. Each browser gets exactly the size it shows, and late frames are dropped so lag never builds up.
+- **Sign-in, PIN and OTP screens show** instead of going black. Android hides screens an app marks as secure from any capture, and Android 15 also hides password and code boxes while the screen is captured. The phones turn the second off, and they use a slightly changed scrcpy-server (`vendor/scrcpy-server-v5.0.1-secure`, changes in the `.patch` next to it) that captures through a secure display, which these root test phones are allowed to make. If Android ever refuses, it captures the normal way.
 - **Sign-in** reads the screen through Android's accessibility layer and fills fields the way a password manager does, checking each value before pressing the button.
 - **Apps draw through ANGLE** inside the phone (OpenGL ES turned into Vulkan), which avoids a software renderer that crashed phones and makes apps smoother.
 
@@ -255,6 +256,7 @@ Not yet.
 
 - **The app says it is offline.** Phones go online through your computer's internet. Standard phones use mobile data and Light phones use Wi-Fi, and a phone that wakes from a freeze is only handed back once its internet works. If it persists, end the session and open the app again.
 - **Phones are slow.** Check that virtualization is on, run one phone at a time (`MAX_DEVICES=1`), and close heavy programs. On Windows, run `scripts\defender-exclusions.ps1` once as administrator so Defender stops scanning every file the emulator touches.
+- **One app screen is black, the rest shows.** The app marks that screen as secure. The phones show such screens, but only with `vendor/scrcpy-server-v5.0.1-secure`; check that the file is there and that `SCRCPY_SERVER` is not set to another file.
 - **The phone screen stays black in another browser.** It is not on `https://` or `localhost`, so the browser will not decode video. Use the tunnel above.
 - **A phone crashed.** The session moves to a fresh phone with the same app on its own, and the crash is written to `data/logs/crashes.log`. On Windows, `scripts\enable-crash-dumps.ps1` (as administrator, once) also records where it crashed.
 - **Setup fails to boot a phone.** Virtualization is usually off, or the Android 15 image is missing. `npm run setup -- --force` tries again from scratch.
@@ -323,11 +325,11 @@ server/crashinfo.js  explains phone crashes
 public/              home page (index.html), phone page (app.html), two phones (duo.html)
 public/assets/       styles, scripts and self-hosted fonts
 scripts/             setup, live/stop, desktop shortcut, ARM translation for the Light phone
-vendor/              scrcpy-server, accessibility helper, test photos
+vendor/              scrcpy-server (plus the secure-screen build and its patch), accessibility helper, test photos
 ```
 
 </details>
 
 <br>
 
-<sub>Built on [scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0) and the [Appium UiAutomator2 server](https://github.com/appium/appium-uiautomator2-server) (Apache 2.0). Fonts: [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) and [Instrument Sans](https://github.com/Instrument/instrument-sans) (SIL Open Font License, see `public/assets/fonts/`). Test photos are public domain (CC0, see `vendor/test-media/CREDITS.md`). The screenshots show [Fossify Gallery](https://github.com/FossifyOrg/Gallery). Appetize, BrowserStack and Android Studio are trademarks of their owners.</sub>
+<sub>Built on [scrcpy](https://github.com/Genymobile/scrcpy) (Apache 2.0; `vendor/scrcpy-server-v5.0.1-secure` is scrcpy-server 5.0.1 changed as described in `vendor/scrcpy-server-v5.0.1-secure.patch`) and the [Appium UiAutomator2 server](https://github.com/appium/appium-uiautomator2-server) (Apache 2.0). Fonts: [Bricolage Grotesque](https://github.com/ateliertriay/bricolage) and [Instrument Sans](https://github.com/Instrument/instrument-sans) (SIL Open Font License, see `public/assets/fonts/`). Test photos are public domain (CC0, see `vendor/test-media/CREDITS.md`). The screenshots show [Fossify Gallery](https://github.com/FossifyOrg/Gallery). Appetize, BrowserStack and Android Studio are trademarks of their owners.</sub>

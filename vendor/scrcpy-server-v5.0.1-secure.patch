@@ -1,0 +1,139 @@
+--- a/server/src/main/java/com/genymobile/scrcpy/video/ScreenCapture.java
++++ b/server/src/main/java/com/genymobile/scrcpy/video/ScreenCapture.java
+@@ -45,6 +45,53 @@
+     private final DisplayMonitor displayMonitor = new DisplayMonitor();
+ 
+     private IBinder display;
++
++    // Android Emulator Online: a secure display, created at start-up while the server still runs as root (adb root on
++    // an emulator), before it drops to the shell user. A secure display also shows windows an app marks as secure
++    // (FLAG_SECURE: login, PIN and OTP screens) instead of black. The shell user may not create one, but may use it, so
++    // it is created once and reused for every capture. null: not available, the normal capture is used.
++    private static IBinder secureDisplay;
++
++    // Point the secure display at the video surface. Android 14 and later only offer this through a transaction.
++    private static void setSecureDisplaySurface(IBinder token, Surface surface, Rect deviceRect, Rect displayRect, int layerStack)
++            throws ReflectiveOperationException {
++        Class<?> tc = Class.forName("android.view.SurfaceControl$Transaction");
++        Object t = tc.getConstructor().newInstance();
++        tc.getMethod("setDisplaySurface", IBinder.class, Surface.class).invoke(t, token, surface);
++        tc.getMethod("setDisplayProjection", IBinder.class, int.class, Rect.class, Rect.class).invoke(t, token, 0, deviceRect, displayRect);
++        tc.getMethod("setDisplayLayerStack", IBinder.class, int.class).invoke(t, token, layerStack);
++        tc.getMethod("apply").invoke(t);
++    }
++
++    private static void destroySecureDisplay() {
++        IBinder token = secureDisplay;
++        secureDisplay = null;
++        if (token == null) {
++            return;
++        }
++        try {
++            com.genymobile.scrcpy.wrappers.DisplayControl.destroyDisplay(token);
++        } catch (Throwable e) {
++            SurfaceControl.destroyDisplay(token);
++        }
++    }
++
++    public static void prepareSecureDisplay() {
++        try {
++            if (android.system.Os.getuid() == 0) {
++                try {
++                    secureDisplay = SurfaceControl.createDisplay("scrcpy", true);
++                } catch (NoSuchMethodException e) {
++                    // Android 14 and later
++                    secureDisplay = com.genymobile.scrcpy.wrappers.DisplayControl.createDisplay("scrcpy", true);
++                }
++                Ln.i("Display: secure display ready (created as root)");
++            }
++        } catch (Throwable e) {
++            secureDisplay = null;
++            Ln.w("Could not create a secure display as root: " + e);
++        }
++    }
+     private VirtualDisplay virtualDisplay;
+ 
+     private AffineMatrix transform;
+@@ -108,7 +155,9 @@
+     @Override
+     public void start(Surface surface) throws IOException {
+         if (display != null) {
+-            SurfaceControl.destroyDisplay(display);
++            if (display != secureDisplay) {
++                SurfaceControl.destroyDisplay(display);
++            }
+             display = null;
+         }
+         if (virtualDisplay != null) {
+@@ -129,7 +178,20 @@
+             inputSize = videoSize;
+         }
+ 
+-        try {
++        if (secureDisplay != null) {
++            try {
++                Size deviceSize = displayInfo.getSize();
++                int layerStack = displayInfo.getLayerStack();
++                setSecureDisplaySurface(secureDisplay, surface, deviceSize.toRect(), inputSize.toRect(), layerStack);
++                display = secureDisplay;
++                Ln.i("Display: using the secure display");
++            } catch (Exception secureException) {
++                Ln.w("Could not use the secure display: " + secureException);
++                destroySecureDisplay();
++            }
++        }
++
++        if (display == null) try {
+             virtualDisplay = ServiceManager.getDisplayManager()
+                     .createVirtualDisplay("scrcpy", inputSize.getWidth(), inputSize.getHeight(), displayId, surface);
+             Ln.d("Display: using DisplayManager API");
+@@ -187,7 +249,11 @@
+         displayMonitor.stopAndRelease();
+ 
+         if (display != null) {
+-            SurfaceControl.destroyDisplay(display);
++            if (display == secureDisplay) {
++                destroySecureDisplay();
++            } else {
++                SurfaceControl.destroyDisplay(display);
++            }
+             display = null;
+         }
+         if (virtualDisplay != null) {
+--- a/server/src/main/java/com/genymobile/scrcpy/Server.java
++++ b/server/src/main/java/com/genymobile/scrcpy/Server.java
+@@ -233,6 +233,7 @@
+             }
+         });
+ 
++        com.genymobile.scrcpy.video.ScreenCapture.prepareSecureDisplay();
+         dropRootPrivileges();
+ 
+         prepareMainLooper();
+--- a/server/src/main/java/com/genymobile/scrcpy/wrappers/DisplayControl.java
++++ b/server/src/main/java/com/genymobile/scrcpy/wrappers/DisplayControl.java
+@@ -70,6 +70,24 @@
+         return getPhysicalDisplayIdsMethod;
+     }
+ 
++    // Android Emulator Online: since Android 14, creating and destroying a display moved here from SurfaceControl.
++    // (Android 15 calls them createVirtualDisplay and destroyVirtualDisplay.)
++    public static IBinder createDisplay(String name, boolean secure) throws ReflectiveOperationException {
++        try {
++            return (IBinder) CLASS.getMethod("createVirtualDisplay", String.class, boolean.class).invoke(null, name, secure);
++        } catch (NoSuchMethodException e) {
++            return (IBinder) CLASS.getMethod("createDisplay", String.class, boolean.class).invoke(null, name, secure);
++        }
++    }
++
++    public static void destroyDisplay(IBinder displayToken) throws ReflectiveOperationException {
++        try {
++            CLASS.getMethod("destroyVirtualDisplay", IBinder.class).invoke(null, displayToken);
++        } catch (NoSuchMethodException e) {
++            CLASS.getMethod("destroyDisplay", IBinder.class).invoke(null, displayToken);
++        }
++    }
++
+     public static long[] getPhysicalDisplayIds() {
+         try {
+             Method method = getGetPhysicalDisplayIdsMethod();

@@ -35,9 +35,21 @@ class A11y {
     this.serial = serial;
     this.ready = false;
     this.sid = null;
+    this.stopped = false;
   }
 
+  // A stop() that arrives while the helper is still starting must win: otherwise the start finishes afterwards and
+  // marks a helper whose process was killed (and whose port forward was removed) as ready.
   async start() {
+    try {
+      await this.startNow();
+    } catch (e) {
+      this.stop(); // don't leave a half-started helper process or port forward behind
+      throw e;
+    }
+  }
+
+  async startNow() {
     const files = apks();
     if (!files) throw new Error('helper APKs not found in vendor/appium-uia2');
     const { serial } = this;
@@ -47,6 +59,7 @@ class A11y {
       await adb(serial, ['install', '-r', '-g', '-t', files.test], { timeout: 120000 });
     }
     await shell(serial, `am force-stop ${PKG}; am force-stop ${TEST_PKG}`, { timeout: 15000 }).catch(() => {});
+    if (this.stopped) throw new Error('helper stopped while starting');
     this.proc = spawn(cfg.ADB, ['-s', serial, 'shell', `am instrument -w -e disableAnalytics true ${TEST_PKG}/androidx.test.runner.AndroidJUnitRunner`], {
       windowsHide: true,
       stdio: 'ignore',
@@ -58,6 +71,7 @@ class A11y {
     await adb(serial, ['forward', `tcp:${this.port}`, `tcp:${DEVICE_PORT}`]);
     const t0 = Date.now();
     for (;;) {
+      if (this.stopped) throw new Error('helper stopped while starting');
       if (Date.now() - t0 > 30000) throw new Error('helper did not start');
       const ok = await this.req('GET', '/status', null, 2000).then(() => true, () => false);
       if (ok) break;
@@ -66,6 +80,7 @@ class A11y {
     const created = await this.req('POST', '/session', { capabilities: { firstMatch: [{}], alwaysMatch: { platformName: 'Android' } } }, 30000);
     this.sid = created.sessionId || (created.value && created.value.sessionId);
     if (!this.sid) throw new Error('helper session was not created');
+    if (this.stopped) throw new Error('helper stopped while starting');
     // Read the screen right away instead of waiting for animations to finish.
     await this.call('POST', '/appium/settings', { settings: { waitForIdleTimeout: 0, waitForSelectorTimeout: 0, actionAcknowledgmentTimeout: 0 } }).catch(() => {});
     this.ready = true;
@@ -163,6 +178,7 @@ class A11y {
   }
 
   stop() {
+    this.stopped = true;
     this.ready = false;
     if (this.proc && this.proc.exitCode === null) this.proc.kill();
     if (this.port) adb(this.serial, ['forward', '--remove', `tcp:${this.port}`]).catch(() => {});

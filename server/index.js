@@ -7,7 +7,7 @@ const store = require('./store');
 const { DevicePool } = require('./pool');
 const { SessionManager } = require('./sessions');
 const { screencap } = require('./adb');
-const { log } = require('./util');
+const { log, readJson: readJsonFile, writeFileSafe } = require('./util');
 
 const pool = new DevicePool();
 const sessions = new SessionManager(pool);
@@ -40,19 +40,26 @@ function localAdmin(req) {
   if (!cfg.LOCAL_ADMIN) return false;
   if (!/^(127\.|::1$|::ffff:127\.)/.test(req.socket.remoteAddress || '')) return false;
   const h = req.headers;
-  if (h['x-forwarded-for'] || h.forwarded || h['x-real-ip'] || h['cf-connecting-ip'] || h['x-forwarded-host']) return false;
-  const host = String(h.host || '').toLowerCase().replace(/:\d+$/, '');
-  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+  if (h['x-forwarded-for'] || h.forwarded || h['x-real-ip'] || h['cf-connecting-ip'] || h['x-forwarded-host'] || h['x-forwarded-proto'] || h.via || h['cf-ray']) return false;
+  const isLocalName = (v) => v === 'localhost' || v === '127.0.0.1' || v === '[::1]';
+  if (!isLocalName(String(h.host || '').toLowerCase().replace(/:\d+$/, ''))) return false;
+  // A request sent by a page of another website (or of a tunnel's public address) carries that page's address in
+  // Origin: it is not someone using this PC directly.
+  if (h.origin) {
+    try {
+      if (!isLocalName(new URL(h.origin).host.toLowerCase().replace(/:\d+$/, ''))) return false;
+    } catch {
+      return false; // Origin "null" or unreadable
+    }
+  }
+  return true;
 }
 
 // This PC's remembered phone settings (Phone menu, "Make default").
 const DEFAULTS_FILE = path.join(cfg.DATA, 'defaults.json');
 function readDefaults() {
-  try {
-    return JSON.parse(fs.readFileSync(DEFAULTS_FILE, 'utf8')) || {};
-  } catch {
-    return {};
-  }
+  const v = readJsonFile(DEFAULTS_FILE, {});
+  return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
 }
 
 function json(res, status, body) {
@@ -74,7 +81,10 @@ function readJson(req, limit = 256 * 1024) {
     });
     req.on('end', () => {
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'));
+        const value = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
+        // A body like "null" or "5" would crash the routes that read fields from it (a 500 instead of a clear 400).
+        if (!value || typeof value !== 'object') throw new Error('not an object');
+        resolve(value);
       } catch {
         reject(Object.assign(new Error('Invalid JSON'), { status: 400 }));
       }
@@ -89,7 +99,10 @@ function sendFile(res, file, { cache = 'no-cache', download } = {}) {
     const headers = { 'Content-Type': TYPES[path.extname(file).toLowerCase()] || 'application/octet-stream', 'Content-Length': st.size, 'Cache-Control': cache };
     if (download) headers['Content-Disposition'] = `attachment; filename="${download}"`;
     res.writeHead(200, headers);
-    fs.createReadStream(file).pipe(res);
+    if (res.req && res.req.method === 'HEAD') return res.end();
+    // If the file disappears while it is being sent (for example the app is deleted), end the response quietly
+    // instead of leaving the browser waiting on a half-sent file.
+    require('stream').pipeline(fs.createReadStream(file), res, () => {});
   });
 }
 
@@ -105,13 +118,19 @@ async function route(req, res) {
   const m = (re) => p.match(re);
   let r;
 
+  // Another website open in the same browser must not be able to change anything here (start phones, upload apps,
+  // change accounts) by sending requests to this PC. Browsers label such requests "cross-site".
+  if (req.method !== 'GET' && req.method !== 'HEAD' && req.headers['sec-fetch-site'] === 'cross-site') return json(res, 403, { error: 'Not allowed from another website.' });
+
   // ---------- pages ----------
-  if (req.method === 'GET' && p === '/') return serveStatic(res, '/index.html');
-  if (req.method === 'GET' && m(/^\/app\/[\w-]+\/?$/)) return serveStatic(res, '/app.html');
-  if (req.method === 'GET' && m(/^\/duo\/[\w-]+\/?$/)) return serveStatic(res, '/duo.html'); // two phones side by side
-  if (req.method === 'GET' && p === '/favicon.ico') return serveStatic(res, '/assets/favicon.svg');
-  if (req.method === 'GET' && p === '/assets/fonts/geist.woff2') return sendFile(res, FONT, { cache: 'public, max-age=31536000, immutable' });
-  if (req.method === 'GET' && p.startsWith('/assets/')) return serveStatic(res, p);
+  // HEAD (sent by link checkers and some browsers) is answered like GET, without the body.
+  const read = req.method === 'GET' || req.method === 'HEAD';
+  if (read && p === '/') return serveStatic(res, '/index.html');
+  if (read && m(/^\/app\/[\w-]+\/?$/)) return serveStatic(res, '/app.html');
+  if (read && m(/^\/duo\/[\w-]+\/?$/)) return serveStatic(res, '/duo.html'); // two phones side by side
+  if (read && p === '/favicon.ico') return serveStatic(res, '/assets/favicon.svg');
+  if (read && p === '/assets/fonts/geist.woff2') return sendFile(res, FONT, { cache: 'public, max-age=31536000, immutable' });
+  if (read && p.startsWith('/assets/')) return serveStatic(res, p);
 
   // Right after a (re)start, until the phones and sessions still running are taken back, nothing may ask for a
   // phone: the pool would believe there are none and could start one on a port that is still taken, or a page
@@ -120,7 +139,12 @@ async function route(req, res) {
 
   // ---------- apps ----------
   if (p === '/api/apps' && req.method === 'POST') {
-    const name = decodeURIComponent(req.headers['x-file-name'] || 'app.apk');
+    let name;
+    try {
+      name = decodeURIComponent(req.headers['x-file-name'] || 'app.apk');
+    } catch {
+      return json(res, 400, { error: 'The file name could not be read.' }); // a broken % code used to end in a 500
+    }
     const result = await store.createFromUpload(req, name);
     // It is opened right away: start installing it on a spare phone now, while the browser moves to its page.
     const meta = result && result.app && store.get(result.app.id);
@@ -142,7 +166,7 @@ async function route(req, res) {
       if (['phone', 'tablet'].includes(body.size)) next.size = body.size;
       if (['portrait', 'landscape'].includes(body.orient)) next.orient = body.orient;
       fs.mkdirSync(cfg.DATA, { recursive: true });
-      fs.writeFileSync(file, `${JSON.stringify(next, null, 2)}\n`);
+      writeFileSafe(file, `${JSON.stringify(next, null, 2)}\n`); // never left half-written if the PC loses power
       log('defaults', `new phones now open as: ${[next.phone, next.size, next.orient].filter(Boolean).join(', ')}`);
       return json(res, 200, { defaults: next });
     }
@@ -285,6 +309,12 @@ const server = http.createServer((req, res) => {
   });
 });
 server.requestTimeout = 0; // large uploads
+// The port is taken by something else: say so and stop. (The handler below that keeps the server alive after bugs
+// would otherwise leave a server that listens on nothing and never exits.) Code 98 tells scripts/run.js not to retry.
+server.on('error', (err) => {
+  log('server', `cannot listen on ${cfg.HOST}:${cfg.PORT}: ${err.message}`);
+  process.exit(err && err.code === 'EADDRINUSE' ? 98 : 1);
+});
 
 const wss = new WebSocketServer({ noServer: true, maxPayload: 512 * 1024, perMessageDeflate: false });
 server.on('upgrade', (req, socket, head) => {
@@ -292,6 +322,7 @@ server.on('upgrade', (req, socket, head) => {
     socket.write('HTTP/1.1 503 Service Unavailable\r\n\r\n'); // starting up: the page reconnects in a moment
     return socket.destroy();
   }
+  socket.on('error', () => {}); // a connection reset must not raise an unhandled error
   const wsUrl = new URL(req.url, 'http://local');
   const match = wsUrl.pathname.match(/^\/ws\/sessions\/([\w-]+)$/);
   const session = match && sessions.get(match[1]);

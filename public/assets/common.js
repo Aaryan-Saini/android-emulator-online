@@ -23,6 +23,8 @@ addEventListener('pagereveal', (e) => {
   };
   const system = () => (light.matches ? 'light' : 'dark');
   function apply(theme) {
+    // A stray or hand-edited saved value must not leave the page with no theme at all.
+    if (theme !== 'light' && theme !== 'dark') theme = system();
     root.dataset.theme = theme;
     const bg = getComputedStyle(root).getPropertyValue('--night').trim();
     if (bg) document.querySelector('meta[name="theme-color"]')?.setAttribute('content', bg);
@@ -176,11 +178,14 @@ const Handset = (() => {
     if (ic && ic.kind === 'image') {
       box.append(el('img', { class: 'icon-img', src: ic.url, alt: '', draggable: 'false' }));
     } else if (ic && ic.kind === 'adaptive') {
+      const bgi = ic.bg || {};
+      const fgi = ic.fg || {};
       const bg = el('span', { class: 'icon-bg' });
-      if (ic.bg.url) bg.style.backgroundImage = `url("${ic.bg.url}")`;
-      else bg.style.background = ic.bg.color;
-      const inset = Math.max(0, Math.min(0.4, ic.fg.inset || 0));
-      const fg = el('img', { class: 'icon-fg', src: ic.fg.url, alt: '', draggable: 'false' });
+      // A quote or backslash in the address must not break out of the CSS url("...").
+      if (bgi.url) bg.style.backgroundImage = `url("${String(bgi.url).replace(/["\\\n\r]/g, encodeURIComponent)}")`;
+      else bg.style.background = bgi.color || '';
+      const inset = Math.max(0, Math.min(0.4, fgi.inset || 0));
+      const fg = el('img', { class: 'icon-fg', src: fgi.url, alt: '', draggable: 'false' });
       Object.assign(fg.style, {
         width: `${150 * (1 - 2 * inset)}%`,
         height: `${150 * (1 - 2 * inset)}%`,
@@ -193,7 +198,8 @@ const Handset = (() => {
       let hash = 0;
       for (const ch of name) hash = (hash * 31 + ch.charCodeAt(0)) | 0;
       const hues = [18, 32, 145, 200, 225, 262, 330];
-      box.append(el('span', { class: 'icon-letter', style: { background: `hsl(${hues[Math.abs(hash) % hues.length]} 45% 38%)` } }, name[0].toUpperCase()));
+      // [...name][0] keeps an emoji or other two-part character whole (name[0] would cut it in half).
+      box.append(el('span', { class: 'icon-letter', style: { background: `hsl(${hues[Math.abs(hash) % hues.length]} 45% 38%)` } }, [...name][0].toUpperCase()));
     }
     return box;
   }
@@ -206,6 +212,7 @@ const Handset = (() => {
   }
 
   function ago(t) {
+    if (!t) return ''; // no date known: show nothing rather than "NaN days ago"
     const s = Math.round((Date.now() - t) / 1000);
     if (s < 60) return 'just now';
     if (s < 3600) return `${Math.floor(s / 60)} min ago`;
@@ -215,6 +222,7 @@ const Handset = (() => {
   }
 
   let toastTimer;
+  let toastSeq = 0; // counts toasts shown; a delayed hide only counts for the toast that asked for it
   // A short message at the bottom. `action` ({ label, run }) adds a button to it, e.g. Undo.
   // Messages in the style of Sonner (shadcn/ui's toast): a bold first sentence, any rest softer below; an icon only
   // for success, warnings and errors (worked out from the words, or given as opts.type). Hovering pauses it and shows
@@ -235,7 +243,16 @@ const Handset = (() => {
     // In full screen only the full-screen element is drawn: show the message inside it.
     const host = document.fullscreenElement || document.body;
     if (t.parentElement !== host) host.append(t);
+    text = String(text ?? '');
+    // A toast replacing another one must start clean: no leftover half-finished swipe from the old one.
+    t.classList.remove('swiping');
+    t.style.transform = '';
+    t.style.opacity = '';
+    t.onpointermove = t.onpointerup = t.onpointercancel = null;
+    const mine = ++toastSeq;
     const hide = () => {
+      // Late hides (the swipe's 200 ms wait, a hover timer) from an older toast must not hide the newer one.
+      if (mine !== toastSeq) return;
       clearTimeout(toastTimer);
       t.classList.remove('show', 'swiping');
       t.style.transform = '';
@@ -246,7 +263,7 @@ const Handset = (() => {
     // First sentence bold, the rest softer underneath.
     const cut = text.search(/[.!?]\s+\S/);
     const title = cut > 0 ? text.slice(0, cut + 1) : text;
-    const desc = cut > 0 ? text.slice(cut + 2) : '';
+    const desc = cut > 0 ? text.slice(cut + 1).trim() : '';
     const icon = type ? el('span', { class: 'toast-icon' }) : null;
     if (icon) icon.innerHTML = TOAST_ICONS[type];
     const close = el('button', { class: 'toast-close', type: 'button', 'aria-label': 'Close', title: 'Close', onclick: hide });
@@ -273,7 +290,7 @@ const Handset = (() => {
     t.onmouseleave = resume;
     // Swipe to the right to dismiss.
     t.onpointerdown = (e) => {
-      if (e.target.closest('button')) return;
+      if (e.target.closest('button') || e.button > 0) return; // buttons, and right/middle clicks, do not start a swipe
       const x0 = e.clientX;
       let dx = 0;
       t.setPointerCapture(e.pointerId);
@@ -376,7 +393,13 @@ const Handset = (() => {
     let hidden = library.dismissed();
     if (body.local) {
       // Once: apps removed in this browser before the server remembered Remove are passed on to it.
-      if (!localStorage.getItem(SYNCED_KEY)) {
+      let synced = false;
+      try {
+        synced = Boolean(localStorage.getItem(SYNCED_KEY));
+      } catch {
+        synced = true; // storage blocked: cannot remember it either, so do not push every time
+      }
+      if (!synced) {
         for (const a of apps) {
           if (hidden.has(a.id) && !a.removedAt) {
             syncRemoved(a.id, true);
@@ -415,23 +438,29 @@ const Handset = (() => {
   // be put back. Only there, and only for apps uploaded in this browser, can it be deleted for good.
   function renderLibrary(apps, list, section, { current } = {}) {
     const removed = apps.removed || [];
+    // What is on screen right now. Buttons and the Undo message can outlive the render that made them, so they must
+    // work from this, not from the lists they were created with (otherwise Undo could bring back an old picture of
+    // the list and make an app that was put back in between vanish, or reappear under Removed apps).
+    list._libState = { apps, removed };
     const again = (nextApps, nextRemoved) => renderLibrary(Object.assign(nextApps, { removed: nextRemoved }), list, section, { current });
     const putBack = (app) => {
       library.undismiss(app.id);
+      const now = list._libState || { apps, removed };
       // back in its old place (the list keeps its order; removed apps only hide)
       const order = library.all().map((a) => a.id);
       const pos = (a) => (order.includes(a.id) ? order.indexOf(a.id) : 1e9);
-      again([...apps.filter((a) => a.id !== app.id), app].sort((a, b) => pos(a) - pos(b)), removed.filter((a) => a.id !== app.id));
+      again([...now.apps.filter((a) => a.id !== app.id), app].sort((a, b) => pos(a) - pos(b)), now.removed.filter((a) => a.id !== app.id));
     };
     list.replaceChildren(
       ...apps.map((app) => {
-        const href = `/app/${app.id}`;
+        const href = `/app/${encodeURIComponent(app.id)}`;
         const here = app.id === current;
         // Facts in their own columns (hidden on narrow screens), not one long joined string.
         const facts = [app.versionName && `Version ${app.versionName}`, bytes(app.size), ago(app.createdAt)].filter(Boolean);
         const drop = () => {
           library.dismiss(app.id); // hidden only: its entry (and the key that can delete it) stays in this browser
-          again(apps.filter((a) => a.id !== app.id), [app, ...removed.filter((a) => a.id !== app.id)]);
+          const now = list._libState || { apps, removed };
+          again(now.apps.filter((a) => a.id !== app.id), [app, ...now.removed.filter((a) => a.id !== app.id)]);
           toast(`Removed ${app.name}. It is kept under Removed apps.`, 6000, { label: 'Undo', run: () => putBack(app) });
         };
         return el(
@@ -453,7 +482,10 @@ const Handset = (() => {
         );
       }),
     );
-    renderRemoved(section, removed, putBack, (app) => again(apps.slice(), removed.filter((a) => a.id !== app.id)));
+    renderRemoved(section, removed, putBack, (app) => {
+      const now = list._libState || { apps, removed };
+      again(now.apps.slice(), now.removed.filter((a) => a.id !== app.id));
+    });
     section.hidden = !apps.length && !removed.length;
   }
 
@@ -484,7 +516,7 @@ const Handset = (() => {
                 onclick: async () => {
                   if (!confirm(`Delete ${app.name} for good? It is removed from this computer and links to it stop working. This cannot be undone.`)) return;
                   try {
-                    await api(`/api/apps/${app.id}`, { method: 'DELETE', headers: { 'X-Owner-Key': library.ownerKey(app.id) || '' } });
+                    await api(`/api/apps/${encodeURIComponent(app.id)}`, { method: 'DELETE', headers: { 'X-Owner-Key': library.ownerKey(app.id) || '' } });
                   } catch (err) {
                     if (err.status !== 404) return toast(err.message);
                   }

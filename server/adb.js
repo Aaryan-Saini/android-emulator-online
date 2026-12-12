@@ -35,6 +35,8 @@ function execOut(serial, command, timeoutMs = 15000) {
     const request = (s) => sock.write(`${Buffer.byteLength(s).toString(16).padStart(4, '0')}${s}`);
     sock.setTimeout(timeoutMs, () => fail(new Error('adb did not answer')));
     sock.on('error', fail);
+    // A connection that closes without an error or a clean end (adb restarted) would otherwise never settle.
+    sock.on('close', () => fail(new Error('adb closed the connection')));
     sock.on('connect', () => request(`host:transport:${serial}`));
     sock.on('data', (d) => {
       if (stage === 2) return chunks.push(d);

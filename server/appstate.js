@@ -14,8 +14,12 @@ const KEEP = '! -name lib ! -name cache ! -name code_cache';
 // `input keyevent` program and only give the app a moment to stop drawing.
 const STOP = (pkg, homeSent) => `${homeSent ? 'sleep 0.25' : 'input keyevent 3; sleep 0.4'}; am force-stop ${q(pkg)}`;
 
+// true / false when the phone answered; null when it did not (a timeout on a busy PC, a hiccup). Callers must not
+// remember a null as "no root": that would switch saved sign-ins and the wipe off for the phone's whole life.
 async function hasRoot(serial) {
-  return (await shell(serial, 'id -u', { timeout: 10000 }).catch(() => '')).trim() === '0';
+  const out = (await shell(serial, 'id -u', { timeout: 10000 }).catch(() => '')).trim();
+  if (!out) return null;
+  return out === '0';
 }
 
 // Clear everything the app saved (logs it out) without touching its keystore keys.

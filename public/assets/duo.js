@@ -14,7 +14,11 @@
   } catch {}
   if (picks.start !== startId) picks = { start: startId }; // opened from another app: start over
   for (const n of PANES) if (!picks[n]) picks[n] = startId;
-  const remember = () => sessionStorage.setItem(PICK_KEY, JSON.stringify(picks));
+  const remember = () => {
+    try {
+      sessionStorage.setItem(PICK_KEY, JSON.stringify(picks));
+    } catch {} // storage blocked or full: the page still works, a reload just starts over
+  };
   remember();
 
   function src(n) {
@@ -62,7 +66,9 @@
     const kept = sessionStorage.getItem(keyOf(keep));
     $(`frame${n}`).src = 'about:blank'; // stop it first, so it cannot reconnect or ask for another phone
     document.querySelector(`[data-close="${n}"]`).closest('.pane').classList.add('is-closing');
-    if (gone) await Handset.api(`/api/sessions/${gone}`, { method: 'DELETE' }).catch(() => {});
+    // A plain request that survives leaving the page. (Handset.api would wait up to 90 s while the server is starting
+    // up, leaving this page stuck on a half-closed phone.)
+    if (gone) fetch(`/api/sessions/${encodeURIComponent(gone)}`, { method: 'DELETE', keepalive: true }).catch(() => {});
     for (const p of PANES) sessionStorage.removeItem(keyOf(p)); // a later two-phone page starts clean
     sessionStorage.removeItem(PICK_KEY);
     if (kept) sessionStorage.setItem(`handset.session.${picks[keep]}`, kept);
@@ -74,6 +80,12 @@
     if (e.button || e.ctrlKey || e.metaKey || e.shiftKey) return; // opening it in a new tab: leave both running
     e.preventDefault();
     closePane(2);
+  });
+
+  // Back here from the browser's back button after closing a phone: the page comes back with an empty frame, so
+  // start it fresh.
+  addEventListener('pageshow', (e) => {
+    if (e.persisted && closing) location.reload();
   });
 
   for (const n of PANES) $(`frame${n}`).src = src(n);

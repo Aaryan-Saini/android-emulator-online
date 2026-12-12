@@ -145,7 +145,7 @@ async function extractIcon(apk, info, outDir) {
   const save = async (file, name) => {
     const data = await zip.read(file);
     if (!data) return null;
-    const out = `${name}${path.extname(file).toLowerCase()}`;
+    const out = `${name}${path.extname(file).toLowerCase().replace(/[^\w.]/g, '')}`; // only plain letters in the extension
     await fs.promises.writeFile(path.join(outDir, out), data);
     return out;
   };
@@ -195,12 +195,16 @@ async function unpackBundle(bundle, dir) {
   try {
     const apks = [...zip.entries.keys()].filter((n) => n.toLowerCase().endsWith('.apk') && !n.startsWith('standalones/') && !n.endsWith('/'));
     if (!apks.length) throw new Error('No APK files were found inside this bundle.');
+    // A real bundle holds a few dozen pieces at most; far more is a broken or hostile file.
+    if (apks.length > 200) throw new Error('This bundle holds too many APK files.');
+    let budget = 4 * 1024 * 1024 * 1024; // all pieces together may not unpack to more than this (zip bombs)
     for (const entry of apks) {
       const safe = path.basename(entry).replace(/[^\w.-]/g, '_');
       let name = safe;
       for (let i = 2; names.includes(name); i++) name = `${i}-${safe}`;
-      await zip.extract(entry, path.join(dir, name));
-      names.push(name);
+      names.push(name); // listed before unpacking, so a failed one is cleaned up with the rest
+      await zip.extract(entry, path.join(dir, name), budget);
+      budget -= (await fs.promises.stat(path.join(dir, name))).size;
     }
   } finally {
     await zip.close();

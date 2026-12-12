@@ -24,10 +24,10 @@ function shell() {
     buf += chunk;
     let i;
     while ((i = buf.indexOf('\n')) >= 0) {
-      const m = /^done:(\d+):(\w+)/.exec(buf.slice(0, i).trim());
+      const m = /^done:(\d+):(\w+)(?::(.*))?/.exec(buf.slice(0, i).trim());
       buf = buf.slice(i + 1);
       if (m && pending.has(m[1])) {
-        pending.get(m[1])(m[2] === 'ok');
+        pending.get(m[1])(m[2] === 'ok', m[3] || '');
         pending.delete(m[1]);
       }
     }
@@ -55,6 +55,9 @@ function processActions(pid, actions, timeout = 20000) {
     const timer = setTimeout(() => {
       pending.delete(id);
       resolve(false);
+      // A PowerShell that does not answer in time is stuck (or was never able to start): every later command would
+      // wait behind it and time out too. End it, so the next command starts a fresh one.
+      if (proc) proc.kill();
     }, timeout);
     pending.set(id, (ok) => {
       clearTimeout(timer);
@@ -72,13 +75,41 @@ function processActions(pid, actions, timeout = 20000) {
   });
 }
 
+// The program a process id belongs to, lower case and without ".exe": '' when there is no such process, null when
+// that can't be told in time. Asked through the open PowerShell, because starting tasklist took 1-7 s on a busy PC.
+function processName(pid, timeout = 3000) {
+  if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const id = String(++seq);
+    const timer = setTimeout(() => {
+      pending.delete(id);
+      resolve(null);
+    }, timeout);
+    pending.set(id, (ok, name) => {
+      clearTimeout(timer);
+      resolve(ok ? name.trim().toLowerCase() : '');
+    });
+    try {
+      shell().stdin.write(`try { 'done:${id}:ok:' + (Get-Process -Id ${pid} -ErrorAction Stop).ProcessName } catch { 'done:${id}:failed' }\n`);
+    } catch {
+      pending.delete(id);
+      clearTimeout(timer);
+      resolve(null);
+    }
+  });
+}
+
 // Compile the code ahead of the first wake-up, so that one is fast too.
 function warm() {
   if (process.platform === 'win32') shell();
 }
 
 function stop() {
-  if (proc) proc.stdin.end();
+  if (proc) {
+    try {
+      proc.stdin.end();
+    } catch {}
+  }
 }
 
-module.exports = { processActions, warm, stop };
+module.exports = { processActions, processName, warm, stop };

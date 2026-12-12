@@ -1,2 +1,5 @@
 # Scripts that run on the phones (Android) need Unix line endings, also in clones on Windows.
 *.sh text eol=lf
+# The scrcpy-server builds are zip files; the patch must keep Unix line endings to apply.
+vendor/scrcpy-server-v5.0.1-secure binary
+*.patch text eol=lf

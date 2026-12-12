@@ -49,8 +49,15 @@ class ScrcpyStream extends EventEmitter {
       this.pushed = true;
       if (this.onPushed) this.onPushed();
     }
+    // Closed while the file was being pushed (the visitor switched tabs or resized): start nothing, or an orphan
+    // scrcpy process would keep running on the phone with nobody to close it.
+    if (this.stopped) throw new Error('Stream stopped while starting');
     this.port = await freePort();
     await adb(this.serial, ['forward', `tcp:${this.port}`, `localabstract:scrcpy_${scid}`]);
+    if (this.stopped) {
+      adb(this.serial, ['forward', '--remove', `tcp:${this.port}`]).catch(() => {});
+      throw new Error('Stream stopped while starting');
+    }
     const opts = [
       `scid=${scid}`,
       'log_level=info',
@@ -91,6 +98,7 @@ class ScrcpyStream extends EventEmitter {
           sock.once('error', () => r(null));
         });
         if (first) {
+          sock.pause(); // keep whatever follows until the listeners below are attached
           this.video = sock;
           this.buf = first.subarray(1);
           break;
@@ -99,13 +107,18 @@ class ScrcpyStream extends EventEmitter {
       }
       await sleep(40);
     }
+    if (this.stopped && this.video) this.video.destroy(); // closed while connecting: close() did not know this socket yet
     if (!this.video) {
       this.close('could not connect');
       throw new Error('The video stream did not start');
     }
-    this.control = await this.connect();
+    this.control = await this.connect().catch((e) => {
+      this.close('control connect failed');
+      throw e;
+    });
     if (this.stopped) {
       this.control.destroy();
+      this.video.destroy();
       throw new Error('Stream stopped while starting');
     }
     this.control.setNoDelay(true);
@@ -118,6 +131,7 @@ class ScrcpyStream extends EventEmitter {
     this.control.on('data', (chunk) => this.onControl(chunk));
     this.control.on('close', () => this.close('control closed'));
     this.control.on('error', () => {});
+    this.video.resume();
     if (this.buf.length) {
       const pending = this.buf;
       this.buf = Buffer.alloc(0);
@@ -201,7 +215,9 @@ class ScrcpyStream extends EventEmitter {
   }
 
   send(buf) {
-    if (this.control && !this.control.destroyed) this.control.write(buf);
+    // A phone that stopped reading would let queued input pile up in memory without limit: drop it instead (a
+    // few hundred KB is seconds of input; clipboard text can be large, so allow some room).
+    if (this.control && !this.control.destroyed && this.control.writableLength < 2 * 1024 * 1024) this.control.write(buf);
   }
 
   // x, y are 0..1 relative to the screen. action: 0 down, 1 up, 2 move, 3 cancel.

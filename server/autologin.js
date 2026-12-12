@@ -23,12 +23,18 @@ const SIGN_UP = /\bsign[- ]?up\b|\bcreate (an |your |new )?account\b|\bregister\
 const SIGN_IN_TEXT = /^(sign[- ]?in|log[- ]?in|login|sign me in|log me in)\b/i;
 // Buttons that submit a form.
 const SUBMIT = /^(sign[- ]?in|log[- ]?in|login|continue|next|submit|proceed|verify|done|go|enter|confirm|sign me in|log me in)$/i;
+// Only these count as the "next step" of a sign-in reached through Profile/Account ("Done"/"Save" do not: they
+// finish editing a profile).
+const STEP_BUTTON = /^(sign[- ]?in|log[- ]?in|login|continue|next|proceed|sign me in|log me in)$/i;
+// Boxes that ask who the person is (not "code" or "account", which can be anything).
+const LOGIN_SPECIFIC_FIELD = /e-?mail|user ?name|user ?id|login|log ?in|sign ?in|phone|mobile/i;
 // Tabs/links that switch a sign-in screen from one-time codes to a password.
 const PASSWORD_MODE = /^((log[- ]?in|sign[- ]?in) (with|using|via) (?:(?:e-?mail|phone|mobile) (?:and|&) )?password|use (?:a |your )?(?:e-?mail (?:and|&) )?password( instead)?|switch to password|password( log[- ]?in| sign[- ]?in)?|with password)$/i;
 // Text that means the app rejected what was typed.
 const ERROR_TEXT = /invalid|incorrect|wrong|doesn.?t match|don.?t match|not match|not found|no account|not recogni[sz]ed|failed|error|try again|unable|not valid|expired|locked|disabled|at least \d+ char/i;
 // Never press these, whatever else matches.
-const NEVER = /google|apple|facebook|microsoft|github|twitter|forgot|reset|otp|register|sign[- ]?up|create|new account|show|hide|terms|privacy|policy|help|cancel|deny|don.?t|not now|no thanks|later|close|delete|remove|logout|log[- ]?out|sign[- ]?out/i;
+// (Short words carry word edges so "Showroom login" or "Hotpot" are not blocked by "show" / "otp".)
+const NEVER = /google|\bapple\b|facebook|microsoft|github|twitter|forgot|reset|\botps?\b|register|registration|sign[- ]?up|create|new account|\bshow\b|\bhide\b|terms|privacy|policy|\bhelp\b|cancel|deny|don.?t|not now|no thanks|\blater\b|\bclose\b|delete|remove|logout|log[- ]?out|sign[- ]?out/i;
 // Ways from a welcome screen into the sign-in form. Looked for before any other button: a big "Get started" next to
 // a small "I already have an account" usually leads to signing up instead.
 const SIGN_IN_ENTRY = new RegExp(
@@ -49,7 +55,8 @@ const EXACT_SIGN_IN = /^(sign[- ]?in|signin|log[- ]?in|login)$/i;
 const ANY_LOGIN_WORD = /\b(sign[- ]?in|signin|log[- ]?in|login)\b/i;
 const LOGIN_FIELD_TEXT = /(?:^(?:enter|type|input|provide)\s+|(?:login|sign[- ]?in|log[- ]?in)[- ]?(?:id|code|pin|e-?mail|phone|mobile|number|user ?name|password)\b)/i;
 // The sign-in entry may mention signing up ("Already registered? Log in"): only these stop it.
-const NEVER_ENTRY = /google|apple|facebook|microsoft|github|twitter|linkedin|biometric|fingerprint|face ?id|passkey|forgot|reset|otp|terms|privacy|policy|help|support|faq|cancel|delete|remove|logout|log[- ]?out|sign[- ]?out|signout|logged[- ]?in|signed[- ]?in|\b(logging|signing)[- ]?in\b|trouble|can.?t (log|sign)|unable to (log|sign)|agree|consent/i;
+// ("skip", "later", "guest" and "without": "Skip login" / "Continue as guest" lead into the app WITHOUT an account.)
+const NEVER_ENTRY = /\bskip|\blater\b|\bguest\b|\bwithout\b|\bmaybe\b|not now|google|apple|facebook|microsoft|github|twitter|linkedin|biometric|fingerprint|face ?id|passkey|forgot|reset|otp|terms|privacy|policy|help|support|faq|cancel|delete|remove|logout|log[- ]?out|sign[- ]?out|signout|logged[- ]?in|signed[- ]?in|\b(logging|signing)[- ]?in\b|trouble|can.?t (log|sign)|unable to (log|sign)|agree|consent/i;
 // Apps where browsing works without an account: where the sign-in usually lives. Tried once each, as a last resort.
 const ACCOUNT_ENTRY = /^(profile|account|my account|me|you|sign[- ]?in|log[- ]?in|login)$/i;
 const PROFILE_ENTRY = /^(profile|account|my account|me|you)$/i;
@@ -57,9 +64,9 @@ const EDIT_PROFILE = /\b(edit profile|save changes|update profile|personal info|
 // Text that only a sign-in screen has: its heading, a "forgot password" link, or a "Sign up or Log in" prompt...
 const SIGN_IN_HEAD = /^(welcome back\b|(?:user |member |staff |admin |partner |employee |customer |account )?(?:sign[- ]?in|log[- ]?in|login)\b)|^(?:please\s+)?(?:sign[- ]?in|log[- ]?in|login)\s+(?:to|with|using|via|here|now|or)\b|\b(?:sign[- ]?in|log[- ]?in|login)\s+(?:to\s+(?:your\s+account|continue)|with\s+(?:your\s+)?(?:e-?mail|phone|mobile|password|credentials|account))|\bor\s+(?:sign[- ]?in|log[- ]?in|login)\b|forgot\s+(?:your\s+)?(?:password|passcode|m-?pin|pin|user\s*name|user\s*id|e-?mail|login)/i;
 // ...or an invitation to sign up instead ("Don't have an account? Sign up", "New here?").
-const SIGN_IN_PROMPT = /(?:don.?t|do not|haven.?t|never)\s+(?:got\s+|have\s+)?(?:an\s+)?account|\bno\s+account(?:\s+yet)?\b|\bnew\s+(?:here|user|customer|member|to\s+[^?!.]{1,30})[?]?|\bfirst\s+time\s+(?:here|using)\b|\bnot\s+(?:a\s+member|registered)(?:\s+yet)?\b|\bneed\s+an\s+account\b/i;
+const SIGN_IN_PROMPT = /(?:don.?t|do not|haven.?t|never)\s+(?:got\s+|have\s+)?(?:an\s+)?account|\bno\s+account(?:\s+yet)?\b|\bnew\s+(?:(?:here|user|customer|member|to\s+[^?!.]{1,30})\s*[?]|here\s*$)|\bfirst\s+time\s+(?:here|using)\b|\bnot\s+(?:a\s+member|registered)(?:\s+yet)?\b|\bneed\s+an\s+account\b/i;
 // A caption or custom-field label naming what the box asks for.
-const CAPTION_FIELD = /^(?:please\s+)?(?:(?:enter|type|input|provide|use)\s+(?:your|the|a)?\s*|what(?:'s|\s+is)\s+(?:your|the)\s+|your\s+|registered\s+|work\s+|official\s+)?(?:\d+-digit\s+)?(?:e-?mail(?:\s+(?:address|id))?|user\s*name|user\s*id|login(?:\s+id)?|password|passcode|m-?pin|pin(?:\s+code)?|(?:phone|mobile|contact)(?:\s+(?:number|no\.?))?|number\s+you\s+(?:signed\s+up|log(?:ged)?\s*in)|organi[sz]ation(?:\s+(?:code|id))?|company(?:\s+(?:code|id))?|workspace(?:\s+(?:code|id|url))?|employee(?:\s+(?:id|code))?|staff(?:\s+(?:id|code))?|client(?:\s+(?:id|code))?|member(?:\s+(?:id|code))?|tenant(?:\s+(?:id|code))?)\b/i;
+const CAPTION_FIELD = /^(?:please\s+)?(?:(?:enter|type|input|provide|use)\s+(?:your|the|a)?\s*|what(?:'s|\s+is)\s+(?:your|the)\s+|your\s+|registered\s+|work\s+|official\s+)?(?:\d+-digit\s+)?(?:e-?mail(?:\s+(?:address|id))?|user\s*name|user\s*id|login(?:\s+id)?|password|passcode|m-?pin|pin(?:\s+code)?|(?:phone|mobile)(?:\s+(?:number|no\.?))?|contact\s+(?:number|no\.?)|number\s+you\s+(?:signed\s+up|log(?:ged)?\s*in)|organi[sz]ation(?:\s+(?:code|id))?|company(?:\s+(?:code|id))?|workspace(?:\s+(?:code|id|url))?|employee(?:\s+(?:id|code))?|staff(?:\s+(?:id|code))?|client(?:\s+(?:id|code))?|member(?:\s+(?:id|code))?|tenant(?:\s+(?:id|code))?)\b/i;
 const CUSTOM_INPUT_LABEL = /^(?:please\s+)?(?:(?:enter|type|input|provide)\s+(?:your|the|a)?\s*|your\s+|registered\s+|work\s+|official\s+)?(?:\d+-digit\s+)?(?:e-?mail(?:\s+(?:address|id))?|user\s*name|user\s*id|login\s*id|password|passcode|m-?pin|pin(?:\s+code)?|(?:phone|mobile|contact)(?:\s+(?:number|no\.?))?|organi[sz]ation(?:\s+(?:code|id))?|company(?:\s+(?:code|id))?|workspace(?:\s+(?:code|id|url))?|employee(?:\s+(?:id|code))?|staff(?:\s+(?:id|code))?|client(?:\s+(?:id|code))?|member(?:\s+(?:id|code))?|tenant(?:\s+(?:id|code))?)$/i;
 // Browsers an app may open its sign-in page in (Chrome Custom Tabs): part of the sign-in, not the app leaving.
 const BROWSERS = /^(com\.android\.chrome|com\.chrome\.(beta|dev|canary)|org\.chromium\.chrome|com\.google\.android\.webview|com\.android\.browser)$/;
@@ -201,7 +208,8 @@ function parseHierarchy(xml, rememberedCustom = null) {
   // Number only native text fields in document order (1-based) so the helper's EditText XPath stays exact.
   let ei = 0;
   for (const n of all) if (n.nativeEditable) n.ei = ++ei;
-  const nodes = all.filter((n) => n.area > 0);
+  // Boxes entirely off the left/top edge are scrolled out of sight: never tapped or typed into.
+  const nodes = all.filter((n) => n.area > 0 && n.b[2] > 0 && n.b[3] > 0);
   return { nodes, rotation, pkg: nodes.length ? nodes[0].pkg : '' };
 }
 
@@ -281,7 +289,9 @@ async function grantEverything(serial, pkg) {
       }
     }
     perms = [...perms].filter((p) => /^[\w.]+$/.test(p));
-    permCache.set(pkg, perms);
+    // Remember the list only when the phone really answered with this app's details. A failed or timed-out read
+    // gives an empty list; keeping that would mean this app's permissions are never granted until a restart.
+    if (/Package \[|Packages:/.test(dump)) permCache.set(pkg, perms);
   }
   return [...perms.map((p) => `pm grant ${pkg} ${p} 2>/dev/null`), `dumpsys deviceidle whitelist +${pkg} >/dev/null 2>&1`].join('; ');
 }
@@ -302,9 +312,7 @@ function systemAllowButton(ui) {
 // Only such a screen is ever typed into. `fields` are the editable fields the sign-in may fill.
 // strict: after opening a "Profile" or "Account" area, where a form may also edit a signed-in profile: then only a
 // screen that clearly signs in (or a single-field Next step without Edit Profile wording) counts.
-function looksLikeSignIn(ui, fields, strict = false) {
-  const passwords = fields.filter((n) => n.password).length;
-  if (passwords >= 2) return false; // password + confirm password: creating an account
+function signInMarks(ui) {
   // Signs of a sign-in screen: a non-button heading ("Log in", "Welcome back", "Sign in to…"), a "Forgot
   // password?" link, or an invitation to sign up instead ("Don't have an account? Sign up").
   const strongSignIn = ui.nodes.some(
@@ -322,6 +330,14 @@ function looksLikeSignIn(ui, fields, strict = false) {
         !/\b(sign[- ]?out|log[- ]?out|signed in|logged in)\b/i.test(n.clean) &&
         SIGN_IN_TEXT.test(n.clean),
     );
+  return { strongSignIn, signInMark };
+}
+
+// (Uses the marks above to decide; see the comment on strict at the top of this block.)
+function looksLikeSignIn(ui, fields, strict = false) {
+  const passwords = fields.filter((n) => n.password).length;
+  if (passwords >= 2) return false; // password + confirm password: creating an account
+  const { strongSignIn, signInMark } = signInMarks(ui);
   // Signs of a form that creates an account. Not the invitation line under a sign-in form, and not "Already…".
   const signUp = ui.nodes.some((n) => !n.editable && SIGN_UP.test(n.label) && !/already/i.test(n.label) && !SIGN_IN_PROMPT.test(n.label));
   // On a Sign-Up screen/tab with a separate "Login" tab at the top, only treat "Login" as proving a login form
@@ -334,16 +350,29 @@ function looksLikeSignIn(ui, fields, strict = false) {
     (n) => !n.editable && n.enabled && n.y > lastY && (n.clickable || n.inClickable || /Button/.test(n.cls)) && SIGN_IN_TEXT.test(n.clean) && !NEVER.test(n.clean),
   );
   if (signUp && (!signInMark || (signUpButton && !strongSignIn && !signInBelow))) return false;
-  if (passwords === 1) return true;
+  const isEditProfile = ui.nodes.some((n) => !n.editable && EDIT_PROFILE.test(n.clean));
+  if (passwords === 1) {
+    // A lone box asking for the CURRENT / NEW / repeated password is a "change password" form of a signed-in
+    // account, never a sign-in (unless the screen plainly says it signs in).
+    const pw = fields.find((n) => n.password);
+    const changing = /\b(current|old|new|confirm|repeat|re-?enter)\b/i.test(`${pw.hint} ${pw.label} ${fieldName(pw)}`);
+    if (changing && !strongSignIn) return false;
+    if (strict && isEditProfile && !strongSignIn) return false;
+    return true;
+  }
   // No password field yet: a first step (email, username, phone, organisation code…), known by what it asks for,
   // in the field itself or in a short caption above it (common in Flutter apps).
   const caption = ui.nodes.some(isFieldCaption);
   const fieldMatch = fields.some((n) => LOGIN_FIELD.test(`${n.hint} ${n.label} ${fieldName(n)}`));
   if (strict) {
+    // After opening Profile/Account, a single "Email" box with "Done"/"Save" is the profile editor of a signed-in
+    // user, not a sign-in. Only a screen that says it signs in, or a lone email/phone/username step with a
+    // Next/Continue-type button, counts.
     if (signInMark) return true;
-    const isEditProfile = ui.nodes.some((n) => !n.editable && EDIT_PROFILE.test(n.clean));
-    const hasSubmit = Boolean(findButton(ui, SUBMIT) || findByText(ui, SUBMIT));
-    return !isEditProfile && fields.length === 1 && hasSubmit && (caption || fieldMatch);
+    if (isEditProfile) return false;
+    const stepButton = findButton(ui, STEP_BUTTON) || findByText(ui, STEP_BUTTON);
+    const loginSpecific = fields.some((n) => LOGIN_SPECIFIC_FIELD.test(`${n.hint} ${n.label} ${fieldName(n)}`)) || ui.nodes.some((n) => !n.editable && n.label.length < 60 && LOGIN_SPECIFIC_FIELD.test(n.clean) && isFieldCaption(n));
+    return fields.length === 1 && Boolean(stepButton) && loginSpecific && (caption || fieldMatch);
   }
   return signInMark || caption || fieldMatch;
 }
@@ -358,7 +387,8 @@ const pressable = (n) => n.enabled && (n.clickable || /Button/.test(n.cls)) && n
 // Text fields the sign-in may use, top to bottom: never search, chat or comment boxes. (A filled field's label is
 // its text, so only an empty field's description is looked at.)
 const signInFields = (ui) =>
-  ui.nodes.filter((n) => n.editable && n.enabled && !NOT_LOGIN_FIELD.test(`${n.hint} ${n.id} ${n.text ? '' : n.label}`)).sort((a, b) => a.y - b.y);
+  // (Boxes only a few pixels big are hidden "trap" fields, never typed into.)
+  ui.nodes.filter((n) => n.editable && n.enabled && !(n.nativeEditable && (n.w < 20 || n.h < 20)) && !NOT_LOGIN_FIELD.test(`${n.hint} ${n.id} ${n.text ? '' : n.label}`)).sort((a, b) => a.y - b.y);
 
 // After pressing the sign-in button, how long to wait for the app's answer while its form stays on screen.
 const ANSWER_WAIT_MS = 25000;
@@ -458,9 +488,17 @@ async function onSignInScreen(serial, pkg, loginTexts = [], a11y = null) {
   if (!ui || ui.pkg !== pkg) return false;
   const inputs = ui.nodes.filter((n) => n.editable);
   if (!inputs.length) return false;
-  if (inputs.some((n) => n.password)) return true;
   const known = new Set(loginTexts);
-  return ui.nodes.filter((n) => n.label && known.has(n.label)).length >= 3;
+  const knownCount = ui.nodes.filter((n) => n.label && known.has(n.label)).length;
+  if (inputs.some((n) => n.password)) {
+    // A password box alone proves nothing: a signed-in app's "change/confirm password" page has one too, and so
+    // does the form of a failed attempt (its password still typed in; that one must be cleared and reopened).
+    if (inputs.some((n) => n.password && n.text !== '')) return false;
+    if (ui.nodes.some((n) => !n.editable && EDIT_PROFILE.test(n.clean))) return false;
+    if (!looksLikeSignIn(ui, signInFields(ui), true)) return false;
+    return signInMarks(ui).signInMark || knownCount >= 3;
+  }
+  return knownCount >= 3;
 }
 
 async function looksSignedOut(serial, pkg, loginTexts = [], a11y = null) {
@@ -516,6 +554,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     tried: new Set(),
     triedProfile: false,
     browserReads: 0,
+    systemBacks: 0,
     inBrowser: false,
   };
   const read = () => readScreen(serial, io.a11y, st.screen.custom);
@@ -770,6 +809,8 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       st.inBrowser = true;
     } else if (ui.pkg && ui.pkg !== pkg) {
       if (SYSTEM_PACKAGES.test(ui.pkg)) {
+        // Back, back, back... on a system screen that never goes away would press Back until the time runs out.
+        if (++st.systemBacks > 8) return { ok: false, message: 'A phone settings screen is in the way. Close it on the phone and try again.' };
         await io.key(4);
         await io.settle(250, 1500);
         continue;

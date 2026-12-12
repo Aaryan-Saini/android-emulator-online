@@ -149,6 +149,15 @@ class DevicePool extends EventEmitter {
         // A phone from before the restart is still running: take it over.
         const d = new Device(slot);
         Object.assign(d, { startedAt: prev.startedAt, state: prev.state, pid: prev.pid || null, qemuPid: prev.qemuPid || null, paused: Boolean(prev.paused), trimmed: Boolean(prev.trimmed), avd: prev.avd || 'handset-base', adopted: true, installedApps: prev.installedApps && typeof prev.installedApps === 'object' ? { ...prev.installedApps } : undefined });
+        // The saved process ids may be stale (the PC restarted, or the phone was started again by hand, and Windows
+        // reuses ids): use the ones really running on this phone's port, and none (adb decides) when none match.
+        const procs = running.get(d.port) || [];
+        if (procs.length) {
+          const em = procs.find((p) => /^emulator/i.test(p.name));
+          const qe = procs.find((p) => /^qemu/i.test(p.name));
+          d.pid = em ? em.pid : procs.some((p) => p.pid === d.pid) ? d.pid : null;
+          d.qemuPid = qe ? qe.pid : procs.some((p) => p.pid === d.qemuPid) ? d.qemuPid : null;
+        }
         if (this.isAtd(d.avd)) d.keepWifi = true;
         this.devices.push(d);
         log('pool', `${serial} adopted (${d.state})`);
@@ -383,6 +392,7 @@ class DevicePool extends EventEmitter {
 
   acquire(session) {
     return new Promise((resolve, reject) => {
+      if (this.closed) return reject(new Error('Server is shutting down')); // nobody would ever hand it a phone
       const avd = cfg.avdFor(session.phone);
       this.setPreferredAvd(avd);
       this.waiters.push({ session, resolve, reject, avd });
@@ -569,9 +579,14 @@ class DevicePool extends EventEmitter {
     return device.pausing;
   }
 
-  async pauseNow(device, { trim = false } = {}) {
-    if (!device || device.paused || device.state === 'stopping') return;
+  // `spare`: only freeze while it is still an idle spare. It can be handed to a visitor while this prepares (a few
+  // seconds), and freezing a phone that was just taken only delays that visitor by a freeze and a wake-up.
+  async pauseNow(device, { trim = false, spare = false } = {}) {
+    if (!device) return;
+    const unwanted = () => device.state === 'stopping' || (spare && device.state !== 'ready');
+    if (device.paused || unwanted()) return;
     await this.mobileDataOnly(device); // phones from before this setting: Wi-Fi would drop after the wake-up
+    if (unwanted()) return;
     // A Standard phone kept Wi-Fi because it found no mobile data right after starting, but on a slow start mobile
     // data comes up seconds later (2026-12-10: a spare that took 31 s to start had it, yet kept Wi-Fi and so was
     // never frozen, using 1.3 cores while idle). Look again; if it is there now, switch to it, so it can be frozen.
@@ -591,8 +606,12 @@ class DevicePool extends EventEmitter {
     // fine (tested 2026-12-10: 0 CPU for 2 minutes, online the moment it woke). Unfrozen, an idle spare used a
     // whole core of a 6-core PC, which made every other phone start slowly.
     if (device.keepWifi && !this.ownWifi(device)) return;
+    if (unwanted()) return;
     const r = await adb(device.serial, ['emu', 'avd', 'pause'], { timeout: 10000 }).catch(() => null);
     if (!r || !/OK/.test(r.stdout)) return;
+    // Closed while the pause command ran: don't suspend a process that is being ended, whose id Windows may soon
+    // give to another program.
+    if (device.state === 'stopping') return;
     device.paused = true;
     device.trimmed = trim; // its memory goes back to Windows, and is taken again on wake (see roomFor)
     // A paused emulator still spins one thread (~80% of a core); suspending the process stops it (measured 0%).
@@ -603,13 +622,20 @@ class DevicePool extends EventEmitter {
   }
 
   // Wake a paused phone and wait until it answers (measured: ~0.2 s after the process resumes).
-  async resume(device) {
+  resume(device) {
+    // Two callers at once (the pool handing the phone over and the session waking it) share one wake-up.
+    if (!device.resuming) device.resuming = this.resumeNow(device).finally(() => (device.resuming = null));
+    return device.resuming;
+  }
+
+  async resumeNow(device) {
     // Only a freeze already under way is waited for (well under a second). Waiting for the whole wait-then-freeze
     // of a new spare (device.freezing: its helper, Wi-Fi and advance installs, up to minutes) would make whoever
     // takes it wait for that too; once taken it is no longer 'ready', so it is not frozen any more.
     if (device.pausing) await device.pausing.catch(() => {});
-    if (!device.paused) return;
-    await this.winProcess(device, ['resume']);
+    if (!device.paused || device.state === 'stopping') return;
+    // If the wake-up of the process failed, try once more: a phone left suspended never answers.
+    if ((await this.winProcess(device, ['resume'])) === false && (await this.winProcess(device, ['resume'])) === false) log('pool', `${device.serial}: could not wake the emulator process`);
     await adb(device.serial, ['emu', 'avd', 'resume'], { timeout: 10000 }).catch(() => {});
     device.paused = false;
     device.trimmed = false;
@@ -617,6 +643,7 @@ class DevicePool extends EventEmitter {
       if ((await shell(device.serial, 'echo ok', { timeout: 3000 }).catch(() => '')).includes('ok')) break;
       await sleep(150);
     }
+    if (device.state === 'stopping') return; // closed while waking: nothing more to set up
     await this.isolate(device); // phones frozen before this protection existed get it now
     if (!device.a11y || !device.a11y.ready) this.startHelper(device, true); // its helper may have stopped while frozen
     await this.mobileDataOnly(device); // a phone frozen before this setting still has Wi-Fi, which is about to drop
@@ -709,15 +736,15 @@ class DevicePool extends EventEmitter {
   async winProcess(device, actions) {
     if (!device.qemuPid) device.qemuPid = await this.findQemu(device);
     const pid = device.qemuPid;
-    if (!pid) return;
+    if (!pid) return null;
     if (process.platform !== 'win32') {
       try {
         if (actions.includes('suspend')) process.kill(pid, 'SIGSTOP');
         if (actions.includes('resume')) process.kill(pid, 'SIGCONT');
       } catch {}
-      return;
+      return true;
     }
-    await winctl.processActions(pid, actions, 30000);
+    return winctl.processActions(pid, actions, 30000);
   }
 
   // With two or more phones actively in use, give each its own share of the CPU cores so they stop interrupting
@@ -813,9 +840,14 @@ class DevicePool extends EventEmitter {
     ];
     log('pool', `booting ${device.serial} (${this.kindOf(device.avd)})`);
     this.spawnEmulator(args)
-      .then((pid) => {
+      .then(async (pid) => {
         device.pid = pid;
         device.spawnedAt = Date.now();
+        if (device.state === 'stopping') {
+          // Closed while its program was still being launched: that close found nothing to end yet. End it now.
+          await this.kill(device);
+          throw new Error('stopped on purpose');
+        }
         setTimeout(() => {
           if (this.devices.includes(device) && !device.qemuPid && device.state !== 'stopping') {
             this.findQemu(device).then((qp) => {
@@ -829,6 +861,12 @@ class DevicePool extends EventEmitter {
         return this.waitForBoot(device);
       })
       .catch((err) => {
+        // A phone closed on purpose while starting (a spare giving way, no longer needed, the visitor switched kind)
+        // is not a failed boot: counting it paused every start for a minute after a few quick kind switches.
+        if (device.state === 'stopping') {
+          log('pool', `${device.serial} stopped while starting`);
+          return this.destroy(device);
+        }
         log('pool', `${device.serial} failed to boot: ${err.message}`);
         this.failures++;
         if (this.failures >= 3) {
@@ -893,6 +931,10 @@ class DevicePool extends EventEmitter {
           // animations (animator scale) are left as they are.
           'settings put global window_animation_scale 0',
           'settings put global transition_animation_scale 0',
+          // Android 15 blacks out screens with password and one-time-code boxes while the screen is being captured
+          // ("screen share protection"). The phone's whole screen is always captured here, so sign-in and OTP screens
+          // came out black. These are test phones: show them. (Screens an app itself marks as secure are not affected.)
+          'settings put global disable_screen_share_protections_for_apps_and_notifications 1',
           'input keyevent KEYCODE_HOME',
           ...(atd && !cfg.PHONE_WIFI ? ['svc wifi enable'] : []),
         ].join('; '),
@@ -955,7 +997,7 @@ class DevicePool extends EventEmitter {
     // Never frozen in the middle of an install: the install then hangs until its time limit, and every later
     // install on that phone waits behind it (seen 2026-12-10). Advance installs have their own time limit.
     device.freezing = Promise.all([Promise.race([settled, sleep(40000)]), prep])
-      .then(() => (device.state === 'ready' ? this.pause(device, { trim: true }) : null))
+      .then(() => (device.state === 'ready' ? this.pause(device, { trim: true, spare: true }) : null))
       .finally(() => (device.freezing = null));
   }
 
@@ -995,15 +1037,20 @@ class DevicePool extends EventEmitter {
   // The accessibility helper (fast sign-in) installs and starts in the background; sign-ins type until it is ready.
   // Returns a promise that settles when the helper is up (or failed). `again`: replace a helper that is not running.
   startHelper(device, again = false) {
-    if (!a11y.available()) return null;
+    if (!a11y.available() || device.state === 'stopping') return null;
     if (device.a11y && !(again && !device.a11y.ready)) return device.a11yStart || null;
     if (device.a11y) device.a11y.stop();
     device.a11y = new a11y.A11y(device.serial);
     device.a11yStarting = true; // see sessions.loginAs: a start under way is waited for, not restarted
-    device.a11yStart = device.a11y.start()
+    // Only the newest start may clear the flag: an older one that was replaced ends later and must not say "not
+    // starting" while the newer one is still running (sign-in then restarted the helper again).
+    const start = device.a11y.start()
       .catch((e) => log('a11y', `${device.serial} helper not available: ${e.message}`))
-      .finally(() => (device.a11yStarting = false));
-    return device.a11yStart;
+      .finally(() => {
+        if (device.a11yStart === start) device.a11yStarting = false;
+      });
+    device.a11yStart = start;
+    return start;
   }
 
   onExit(device, why) {
@@ -1055,22 +1102,49 @@ class DevicePool extends EventEmitter {
     return found;
   }
 
+  // What program a process id belongs to, lower case: '' when there is no such process, null when that can't be told.
+  async imageName(pid) {
+    try {
+      if (process.platform === 'win32') {
+        const quick = await winctl.processName(pid);
+        if (quick !== null) return quick;
+        const { stdout } = await run('tasklist', ['/FI', `PID eq ${pid}`, '/FO', 'CSV', '/NH'], { timeout: 8000 });
+        const m = /^"([^"]+)"/m.exec(stdout.trim());
+        return m ? m[1].toLowerCase() : '';
+      }
+      const { stdout } = await run('ps', ['-p', String(pid), '-o', 'comm='], { timeout: 5000 });
+      return path.basename(stdout.trim()).toLowerCase();
+    } catch {
+      return process.platform === 'win32' ? null : ''; // ps exits with an error when there is no such process
+    }
+  }
+
   // Close a phone's emulator for good, at once. Phones are disposable (read-only, nothing to save), so there is no
   // polite "quit" and no waiting: its programs are ended right away, which frees the CPU for the phone replacing it
   // (switching between Standard and Light, 2026-12-11; the polite quit took 2-10 s while the new phone was starting).
   // A frozen phone ends the same way. The temporary disk files a hard stop leaves behind are removed once no phone is
   // starting (cleanTempFilesSoon). Its slot stays reserved until it is gone, so no new phone starts on its port.
   async kill(device) {
+    // Counted, so a phone closed twice at once keeps its slot reserved until the last close is done.
+    this.reservedBy = this.reservedBy || new Map();
+    this.reservedBy.set(device.slot, (this.reservedBy.get(device.slot) || 0) + 1);
     this.reserved.add(device.slot);
     try {
-      // The launcher first, so it doesn't react to its emulator ending; then the emulator itself.
-      const procs = [{ pid: device.pid, name: 'emulator.exe' }, { pid: device.qemuPid, name: 'qemu-system' }].filter((p) => pidAlive(p.pid));
+      // The launcher first, so it doesn't react to its emulator ending; then the emulator itself. A stored process id
+      // may be old: once an emulator has died, Windows can give its number to an unrelated program, so an id is only
+      // ended while it still belongs to an emulator (or qemu) program.
+      // Both ids are checked at the same time, so closing stays instant.
+      const known = [{ pid: device.pid, name: 'emulator.exe' }, { pid: device.qemuPid, name: 'qemu-system' }].filter((p) => pidAlive(p.pid));
+      const images = await Promise.all(known.map((p) => this.imageName(p.pid)));
+      // null: can't tell, so trust the stored id
+      const procs = known.filter((p, i) => images[i] === null || /^(emulator|qemu)/i.test(images[i]));
       if (!device.qemuPid) {
         // Emulator not identified yet (stopped while starting): look it up, so it is not left running.
         for (const p of (await this.ourEmulators()).get(device.port) || []) if (!procs.some((x) => x.pid === p.pid)) procs.push(p);
       }
       if (!procs.length) {
         await adb(device.serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {}); // nothing known to end: ask it to quit
+        this.cleanTempFilesSoon();
         return;
       }
       for (const p of procs) {
@@ -1085,7 +1159,12 @@ class DevicePool extends EventEmitter {
       }
       this.cleanTempFilesSoon();
     } finally {
-      this.reserved.delete(device.slot);
+      const left = (this.reservedBy.get(device.slot) || 1) - 1;
+      if (left > 0) this.reservedBy.set(device.slot, left);
+      else {
+        this.reservedBy.delete(device.slot);
+        this.reserved.delete(device.slot);
+      }
     }
   }
 
@@ -1135,7 +1214,12 @@ class DevicePool extends EventEmitter {
     if (device.state === 'stopping') return;
     device.state = 'stopping';
     if (device.a11y) device.a11y.stop();
-    await this.kill(device);
+    try {
+      await this.kill(device);
+    } catch (e) {
+      log('pool', `closing ${device.serial} failed (${e.message})`);
+    }
+    // Always taken off the list, even when closing failed: a phone left as "stopping" would hold its slot forever.
     if (this.devices.includes(device)) this.devices.splice(this.devices.indexOf(device), 1);
     log('pool', `${device.serial} destroyed`);
     this.maintain();
@@ -1147,6 +1231,7 @@ class DevicePool extends EventEmitter {
 
   async stopAll() {
     this.closed = true;
+    for (const t of ['retryTimer', 'spareTimer', 'cleanTimer']) clearTimeout(this[t]); // nothing may start a phone again
     for (const w of this.waiters) w.reject(new Error('Server is shutting down'));
     this.waiters = [];
     await Promise.all(this.devices.map((d) => this.destroy(d)));

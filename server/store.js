@@ -9,6 +9,17 @@ const apk = require('./apk');
 
 fs.mkdirSync(APPS_DIR, { recursive: true });
 
+// An upload cut off by a crash or power loss leaves a folder with no meta.json (up to the upload's full size) that
+// nothing would ever remove. At start-up no upload of this run exists yet, so such old folders are leftovers.
+try {
+  for (const ent of fs.readdirSync(APPS_DIR, { withFileTypes: true })) {
+    if (!ent.isDirectory() || !/^[\w-]{6,40}$/.test(ent.name)) continue;
+    const dir = path.join(APPS_DIR, ent.name);
+    if (fs.existsSync(path.join(dir, 'meta.json')) || fs.existsSync(path.join(dir, 'meta.json.bak'))) continue;
+    if (Date.now() - fs.statSync(dir).mtimeMs > 10 * 60 * 1000) fs.rmSync(dir, { recursive: true, force: true });
+  }
+} catch {}
+
 const ACCEPTED = ['.apk', '.apks', '.xapk', '.apkm'];
 const cache = new Map();
 
@@ -156,9 +167,14 @@ function setAccounts(id, ownerKey, input, { admin = false } = {}) {
   requireOwner(meta, ownerKey, admin);
   if (!Array.isArray(input) || input.length > 30) throw Object.assign(new Error('Send up to 30 accounts.'), { status: 400 });
   const str = (v, max) => String(v === undefined || v === null ? '' : v).slice(0, max);
+  const usedIds = new Set();
   const accounts = input.map((a, i) => {
+    // Two accounts must never share an id (a copied row would make both sign in as the same saved login).
+    let id = a && typeof a.id === 'string' && /^[\w-]{4,40}$/.test(a.id) ? a.id : newId(6);
+    while (usedIds.has(id)) id = newId(6);
+    usedIds.add(id);
     const acc = {
-      id: a && typeof a.id === 'string' && /^[\w-]{4,40}$/.test(a.id) ? a.id : newId(6),
+      id,
       label: str(a && a.label, 40).trim(),
       username: str(a && a.username, 200).trim(),
       password: str(a && a.password, 200),

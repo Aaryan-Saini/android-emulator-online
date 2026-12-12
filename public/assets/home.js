@@ -56,6 +56,8 @@
       fail(body.error || `Upload failed (${xhr.status})`);
     };
     xhr.onerror = () => fail('The upload was interrupted. Check your connection and try again.');
+    // Cut off by the browser or the network without an error event: without these the box would stay stuck on "Uploading".
+    xhr.onabort = xhr.ontimeout = xhr.onerror;
     xhr.send(file);
   }
 
@@ -116,7 +118,10 @@
     e.preventDefault();
     depth = 0;
     document.body.classList.remove('dragging');
-    upload(e.dataTransfer.files[0]);
+    const files = e.dataTransfer.files;
+    // Only one app is uploaded at a time: say so instead of silently ignoring the others.
+    if (files.length > 1 && !busy) Handset.toast('Only the first file was uploaded. Drop the others one at a time.');
+    upload(files[0]);
   });
 
   // ---------- library ----------

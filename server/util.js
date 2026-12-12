@@ -49,7 +49,8 @@ function writeFileSafe(file, text) {
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, text);
   try {
-    if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak`);
+    // An empty or unreadable current file must not replace a good .bak
+    if (fs.existsSync(file) && fs.statSync(file).size > 0) fs.copyFileSync(file, `${file}.bak`);
   } catch {}
   for (let i = 0; ; i++) {
     try {

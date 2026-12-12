@@ -28,6 +28,12 @@ function start() {
   child.stderr.on('data', tee(process.stderr));
   child.on('exit', (code, signal) => {
     if (stopping) return process.exit(code || 0);
+    // Code 98: the server found its port taken by another program. Starting it again would only fail again every
+    // few seconds forever, so the watcher gives up and says why (scripts/live.js picks a free port on its own).
+    if (code === 98) {
+      tee(process.stdout)(`${new Date().toISOString().slice(11, 19)} [watcher] the port is already in use by another program; not starting again\n`);
+      return process.exit(1);
+    }
     const now = Date.now();
     restarts = restarts.filter((t) => now - t < 60000).concat(now);
     const wait = restarts.length > 5 ? 10000 : 1000; // back off if it keeps failing

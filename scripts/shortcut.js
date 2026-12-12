@@ -48,7 +48,8 @@ function mac() {
 
 function linux() {
   // .desktop Exec quoting: arguments in double quotes, with " ` $ \ escaped.
-  const q = (s) => `"${String(s).replace(/(["`$\\])/g, '\\$1')}"`;
+  // (a literal % must be doubled, or a folder name like "100%" is read as a field code)
+  const q = (s) => `"${String(s).replace(/(["`$\\])/g, '\\$1').replace(/%/g, '%%')}"`;
   const entry = [
     '[Desktop Entry]',
     'Type=Application',

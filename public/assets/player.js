@@ -73,7 +73,13 @@
       if (this.decoder && this.decoder.state === 'configured' && this.codec === codec) return;
       this.close();
       this.codec = codec;
-      this.decoder = new VideoDecoder({ output: (f) => this.output(f), error: (e) => this.fail(e) });
+      // A decoder that was already replaced or closed must not draw frames or reset the current one when it reports
+      // a late error; its output is dropped instead.
+      const d = new VideoDecoder({
+        output: (f) => (this.decoder === d ? this.output(f) : f.close()),
+        error: (e) => this.decoder === d && this.fail(e),
+      });
+      this.decoder = d;
       this.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: this.accel });
       this.needKey = true;
     },
@@ -500,10 +506,13 @@
       if (!defaults) return;
       savedDefault = defaults;
       renderDevice(); // the Phone menu shows the default
-      if (defaults.phone) prefs.set(PHONE_KEY, defaults.phone);
-      if (!embed && (defaults.size || defaults.orient)) {
+      // Only a fresh browser (nothing chosen yet) takes the saved defaults. Once someone has picked a phone or a
+      // screen here, a reload must not quietly replace their choice with the PC's default.
+      if (defaults.phone && !prefs.get(PHONE_KEY)) prefs.set(PHONE_KEY, defaults.phone);
+      if (!embed && (defaults.size || defaults.orient) && prefs.get(DISPLAY_KEY) === null) {
+        // Used for this load only (not stored), so later changes to the default still reach a browser with no choice.
         displayPref = { ...displayPref, ...(defaults.size ? { size: defaults.size } : {}), ...(defaults.orient ? { orient: defaults.orient } : {}) };
-        prefs.set(DISPLAY_KEY, JSON.stringify(displayPref));
+        renderDevice();
       }
     }).catch(() => {});
     return defaultsLoaded;
@@ -514,13 +523,13 @@
     try {
       const { defaults } = await api('/api/defaults', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) });
       savedDefault = defaults || change;
-      toast(change.phone ? `New phones now open as ${kindName(change.phone)} phones.` : `New phones now open with a ${savedDefault.size} screen, ${savedDefault.orient}.`);
+      const screen = [change.size && `a ${change.size} screen`, change.orient].filter(Boolean).join(', ');
+      toast(change.phone ? `New phones now open as ${kindName(change.phone)} phones.` : `New phones now open with ${screen || 'this screen'}.`);
     } catch (e) {
       toast(e.message || 'Could not save the default.');
     }
     renderDevice();
   }
-  const describeDefault = (d) => [d.phone && kindName(d.phone), d.size, d.orient].filter(Boolean).join(', ').toLowerCase().replace(/^./, (c) => c.toUpperCase());
 
   async function ensureSession() {
     await loadDefaults();
@@ -599,10 +608,12 @@
         );
         item.insertAdjacentHTML('beforeend', KIND_CHECK);
         // The kind new phones open as: marked here, and any other kind can be made the default in one click.
+        // Saving only works on the PC this runs on (app.canManage); a visitor on a shared link just sees which is the default.
         const mark = savedDefault.phone === k
           ? el('span', { class: 'kind-default' }, 'Default')
+          : !(app && app.canManage) ? null
           : el('button', { class: 'kind-default is-action', type: 'button', title: `Open new phones as ${kindName(k)}`, onclick: (e) => { e.stopPropagation(); saveDefault({ phone: k }); } }, 'Make default');
-        parts.push(el('div', { class: 'kind-row' }, item, mark));
+        parts.push(el('div', { class: 'kind-row' }, item, ...(mark ? [mark] : [])));
       }
     }
     if (!embed) {
@@ -676,16 +687,22 @@
     closeDeviceMenu();
   }, true);
   renderDevice();
+  let switchingKind = false;
   async function chooseKind(kind) {
     closeDeviceMenu();
     prefs.set(PHONE_KEY, kind);
     try {
       sessionStorage.setItem(PICKED_KEY, kind);
     } catch {}
-    if (kind === phoneNow) return;
+    if (kind === phoneNow || switchingKind) return;
+    switchingKind = true; // a second click while the first is switching must not start a second phone
     toast(`Starting a ${kindName(kind).toLowerCase()} phone with your app…`);
-    if (sessionId) await api(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
-    startNew();
+    try {
+      if (sessionId) await api(`/api/sessions/${sessionId}`, { method: 'DELETE' }).catch(() => {});
+      await startNew();
+    } finally {
+      switchingKind = false;
+    }
   }
 
   // ---------- two-phone page: the app name switches this phone to another app ----------
@@ -741,6 +758,12 @@
     document.addEventListener('click', (e) => {
       if (!e.target.closest('.app-switch')) appMenu.hidden = true;
     });
+    // Esc closes this list; it must not also press Back on the phone.
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || appMenu.hidden) return;
+      e.stopPropagation();
+      appMenu.hidden = true;
+    }, true);
     async function switchApp(id) {
       appMenu.hidden = true;
       if (id === appId) return;
@@ -757,6 +780,7 @@
 
   // A new or ended phone has no sign-in running and no account signed in.
   function forgetSignIn() {
+    pendingSignIn = null; // a queued sign-in belongs to the phone it was asked for, never the next one
     if (!login && !manual && !currentAccount) return;
     login = null;
     manual = null;
@@ -772,7 +796,9 @@
     if (ws) {
       ws.onclose = null;
       ws.close();
+      ws = null; // so late messages or a waiting reconnect from the old phone are ignored while the new one starts
     }
+    retries = 0;
     video.reset();
     warnedMinute = false;
     expiresAt = null;
@@ -916,7 +942,9 @@
     canvas.focus({ preventScroll: true });
     const f = freeFinger();
     if (f < 0) return;
-    canvas.setPointerCapture(e.pointerId);
+    try {
+      canvas.setPointerCapture(e.pointerId);
+    } catch {} // the pointer may already be gone; the touch still works
     fingers.set(e.pointerId, f);
     const [x, y] = point(e);
     touch(0, f, x, y, e.pointerType === 'pen' ? e.pressure : undefined);
@@ -1447,7 +1475,7 @@
       }, label);
     bar.replaceChildren(
       el('span', { class: 'assist-text' }, `Tap a field on the phone, then type ${a.name}’s`),
-      ...a.extras.map((label, i) => typeBtn(label, `extra:${i}`)),
+      ...(a.extras || []).map((label, i) => typeBtn(label, `extra:${i}`)),
       a.username ? typeBtn('Username', 'username') : null,
       a.hasPassword ? typeBtn('Password', 'password') : null,
       el('button', { class: 'btn btn-quiet', type: 'button', onclick: () => { manual = null; renderAssist(); } }, 'Done'),
@@ -1605,18 +1633,19 @@
   });
   $('acctCancel').addEventListener('click', () => dialog.close());
 
+  const readEditorBox = (box) => ({
+    id: box.dataset.id || undefined,
+    label: box.querySelector('[data-k="name"]').value.trim(),
+    username: box.querySelector('[data-k="username"]').value.trim(),
+    password: box.querySelector('[data-k="password"]').value,
+    extras: [...box.querySelectorAll('.extra-row')]
+      .map((r) => ({ label: r.querySelector('[data-k="xlabel"]').value.trim(), value: r.querySelector('[data-k="xvalue"]').value.trim() }))
+      .filter((x) => x.label || x.value),
+  });
   function collectEditor() {
     return [...$('acctEditors').children]
       .filter((box) => box.querySelector('[data-k="name"]')) // skip the "Loading your accounts…" note
-      .map((box) => ({
-        id: box.dataset.id || undefined,
-        label: box.querySelector('[data-k="name"]').value.trim(),
-        username: box.querySelector('[data-k="username"]').value.trim(),
-        password: box.querySelector('[data-k="password"]').value,
-        extras: [...box.querySelectorAll('.extra-row')]
-          .map((r) => ({ label: r.querySelector('[data-k="xlabel"]').value.trim(), value: r.querySelector('[data-k="xvalue"]').value.trim() }))
-          .filter((x) => x.label || x.value),
-      }))
+      .map(readEditorBox)
       .filter((a) => a.label || a.username || a.password);
   }
 
@@ -1635,7 +1664,11 @@
     if (!accountsUnsaved()) return;
     const accounts = collectEditor().map(({ id, ...a }) => a);
     const known = new Set(accounts.map((a) => a.username.toLowerCase()).filter(Boolean));
-    for (const a of parsePastedAccounts($('acctPasteText').value).accounts) if (!known.has(a.username.toLowerCase())) accounts.push(a);
+    for (const { label, username, password, extras } of parsePastedAccounts($('acctPasteText').value).accounts) {
+      if (known.has(username.toLowerCase())) continue;
+      known.add(username.toLowerCase());
+      accounts.push({ label, username, password, extras });
+    }
     if (!accounts.length) return;
     navigator.sendBeacon(`/api/apps/${appId}/accounts/backup`, new Blob([JSON.stringify({ accounts })], { type: 'application/json' }));
   });
@@ -1677,8 +1710,21 @@
     let updated = 0;
     let first = null;
     for (const a of incoming) {
-      const match = a.username && [...$('acctEditors').children].find((b) => b.querySelector('[data-k="username"]').value.trim().toLowerCase() === a.username.toLowerCase());
-      const ed = accountEditor(match ? { ...a, id: match.dataset.id } : a);
+      const match = a.username && [...$('acctEditors').children].find((b) => b.querySelector('[data-k="username"]')?.value.trim().toLowerCase() === a.username.toLowerCase());
+      // An existing account keeps what the pasted line did not say: its name when the line had no name, its extra
+      // steps when the line had none, its password when the line had none. Only the given parts are updated.
+      let next = a;
+      if (match) {
+        const old = readEditorBox(match);
+        next = {
+          ...a,
+          id: match.dataset.id,
+          label: a.unnamed || !a.label ? old.label : a.label,
+          password: a.password || old.password,
+          extras: a.extras && a.extras.length ? a.extras : old.extras,
+        };
+      }
+      const ed = accountEditor(next);
       if (match) {
         match.replaceWith(ed);
         updated++;
@@ -1705,7 +1751,11 @@
       if (!line) return;
       const isFirst = firstLine;
       firstLine = false;
-      const sep = ['\t', ',', ';'].find((s) => line.includes(s));
+      // A tab (a row copied from a spreadsheet) wins. Otherwise whichever of ; or , comes first in the line is the
+      // separator, so "Admin;admin;pa,ss" and "Admin,admin,pa;ss" both keep the whole password.
+      const semi = line.indexOf(';');
+      const comma = line.indexOf(',');
+      const sep = line.includes('\t') ? '\t' : semi >= 0 && (comma < 0 || semi < comma) ? ';' : comma >= 0 ? ',' : null;
       if (!sep) return void bad.push(i + 1);
       const unquote = (s) => s.trim().replace(/^"(.*)"$/, '$1').trim();
       const cut1 = line.indexOf(sep);
@@ -1713,6 +1763,7 @@
       let label;
       let username;
       let password;
+      let unnamed = false;
       if (cut2 >= 0) {
         label = unquote(line.slice(0, cut1));
         username = unquote(line.slice(cut1 + 1, cut2));
@@ -1721,10 +1772,11 @@
         username = unquote(line.slice(0, cut1));
         password = unquote(line.slice(cut1 + 1));
         label = username;
+        unnamed = true; // no name was given: a new account is named after its username, an existing one keeps its name
       }
       if (isFirst && /name|role/i.test(label) && /user|e-?mail|login|phone/i.test(username) && /pass/i.test(password)) return; // heading row
       if (!username || !password) return void bad.push(i + 1);
-      accounts.push({ label, username, password, extras: [] });
+      accounts.push({ label, username, password, extras: [], unnamed });
     });
     return { accounts, bad };
   }
@@ -1755,8 +1807,10 @@
       return pasteError(`${lines} a name, a username and a password, separated by commas.`);
     }
     if (!accounts.length) return pasteError('Paste at least one line: name, username, password.');
+    // Count each new username once, even if the pasted text repeats it (repeats update one account, not add more).
     const known = new Set(collectEditor().map((a) => a.username.toLowerCase()).filter(Boolean));
-    const total = collectEditor().length + accounts.filter((a) => !known.has(a.username.toLowerCase())).length;
+    const fresh = new Set(accounts.map((a) => a.username.toLowerCase()).filter((u) => !known.has(u)));
+    const total = collectEditor().length + fresh.size;
     if (total > 30) return pasteError(`That makes ${total} accounts; an app can have up to 30.`);
     const { added, updated, first } = mergeAccounts(accounts);
     pastePanel.hidden = true;
@@ -1774,6 +1828,7 @@
     if (!f) return;
     let list;
     try {
+      if (f.size > 2 * 1024 * 1024) throw new Error(); // far bigger than any list of logins
       const data = JSON.parse(await f.text());
       list = Array.isArray(data) ? data : data.accounts;
       if (!Array.isArray(list)) throw new Error();
@@ -1871,6 +1926,7 @@
     $('appName').textContent = app.name;
     $('appMeta').replaceChildren(...[app.versionName && `Version ${app.versionName}`, app.package].filter(Boolean).map((t) => el('span', {}, t)));
     app.accounts = app.accounts || [];
+    renderDevice(); // "Make default" depends on app.canManage
     renderAccounts();
     prefetchEditor();
     render();

@@ -2,6 +2,9 @@
 const fs = require('fs');
 const zlib = require('zlib');
 const { pipeline } = require('stream/promises');
+const { Transform } = require('stream');
+
+const MAX_READ = 64 * 1024 * 1024; // the most read() will load into memory
 
 class Zip {
   static async open(file) {
@@ -20,6 +23,8 @@ class Zip {
       const cdSize = tail.readUInt32LE(eocd + 12);
       const cdOffset = tail.readUInt32LE(eocd + 16);
       if (cdOffset === 0xffffffff || count === 0xffff) throw new Error('ZIP64 archives are not supported');
+      // A damaged or hostile file can claim a directory that is bigger than the file itself.
+      if (cdOffset + cdSize > size) throw new Error('Not a valid zip/APK file');
       const cd = Buffer.alloc(cdSize);
       await fh.read(cd, 0, cdSize, cdOffset);
       const entries = new Map();
@@ -62,23 +67,36 @@ class Zip {
     const entry = this.entries.get(name);
     if (!entry) return null;
     const start = await this.dataOffset(entry);
+    // read() is for small things (icons). A bigger claim than this is a broken or hostile file, not an icon.
+    if (entry.compSize > MAX_READ || entry.size > MAX_READ) throw new Error(`${name} is too large to read`);
     const raw = Buffer.alloc(entry.compSize);
     await this.fh.read(raw, 0, entry.compSize, start);
     if (entry.method === 0) return raw;
-    if (entry.method === 8) return zlib.inflateRawSync(raw);
+    if (entry.method === 8) return zlib.inflateRawSync(raw, { maxOutputLength: MAX_READ });
     throw new Error(`Unsupported compression in ${name}`);
   }
 
-  async extract(name, dest) {
+  async extract(name, dest, maxBytes = 4 * 1024 * 1024 * 1024) {
     const entry = this.entries.get(name);
     if (!entry) throw new Error(`Missing ${name}`);
     const start = await this.dataOffset(entry);
+    // An empty entry has nothing to read (a read range ending before it starts would throw).
+    if (entry.compSize === 0) return fs.promises.writeFile(dest, '');
+    if (entry.method !== 0 && entry.method !== 8) throw new Error(`Unsupported compression in ${name}`);
     const src = fs.createReadStream(this.file, { start, end: start + entry.compSize - 1 });
     const out = fs.createWriteStream(dest);
-    if (entry.compSize === 0) return void out.end();
-    if (entry.method === 0) await pipeline(src, out);
-    else if (entry.method === 8) await pipeline(src, zlib.createInflateRaw(), out);
-    else throw new Error(`Unsupported compression in ${name}`);
+    // Stops a "zip bomb" (a tiny file that unpacks to an enormous one) from filling the disk: nothing larger than
+    // maxBytes is written, whatever size the file claims.
+    let written = 0;
+    const limit = new Transform({
+      transform(chunk, _enc, cb) {
+        written += chunk.length;
+        if (written > maxBytes) return cb(new Error(`${name} unpacks to more than ${Math.round(maxBytes / 1048576)} MB`));
+        cb(null, chunk);
+      },
+    });
+    if (entry.method === 0) await pipeline(src, limit, out);
+    else await pipeline(src, zlib.createInflateRaw(), limit, out);
   }
 
   close() {

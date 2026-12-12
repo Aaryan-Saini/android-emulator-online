@@ -185,6 +185,7 @@ class SessionManager {
       phone: s.phone,
       movedFrom: s.movedFrom || null,
       local: !!s.local,
+      display: s.display || null, // phone or tablet, portrait or landscape: the phone keeps it across a server restart
     }));
     try {
       fs.mkdirSync(cfg.DATA, { recursive: true });
@@ -213,7 +214,7 @@ class SessionManager {
         const kind = Object.keys(cfg.PHONES).find((k) => cfg.PHONES[k] === device.avd);
         if (kind) s.phone = kind;
         if (x.state === 'running') {
-          Object.assign(s, { state: 'running', signedInAs: x.signedInAs });
+          Object.assign(s, { state: 'running', signedInAs: x.signedInAs, display: x.display || undefined });
           log('session', `${s.id.slice(0, 6)} restored on ${device.serial} after a restart`);
           if (!device.paused) this.useAngle(s); // phones from before GUEST_ANGLE: from the app's next start
           if (!device.paused) this.warmSignIn(s, device); // a sign-in right after a restart starts at once too
@@ -394,7 +395,10 @@ class SessionManager {
     session.device = device;
     session.gotPhoneAt = Date.now();
     log('session', `${session.id.slice(0, 6)} is on ${device.serial}`);
-    if (cfg.SESSION_MINUTES > 0) {
+    // The time limit starts once, with the first phone. A session moved to another phone (a crash, or a kind
+    // switch) keeps its original end time: starting a second timer here left the first one running unseen, which
+    // ended the session earlier than the time the page showed.
+    if (cfg.SESSION_MINUTES > 0 && !session.expiresAt) {
       session.expiresAt = Date.now() + cfg.SESSION_MINUTES * 60000;
       session.timers.expire = setTimeout(() => this.end(session, 'Your session reached its time limit.'), cfg.SESSION_MINUTES * 60000);
     }
@@ -466,6 +470,8 @@ class SessionManager {
       }
       this.pool.finishPostLaunch(device);
       this.removeOtherApps(session, device);
+      // The visitor's tab closed while the app was opening (its freeze was skipped, see armPause): freeze it now.
+      if (!session.client) this.armPause(session);
     } finally {
       device.settingUp = false;
       this.pool.maintain();
@@ -473,7 +479,7 @@ class SessionManager {
 
     // Keep a fresh screenshot of the app for the library.
     session.timers.shot = setTimeout(async () => {
-      if (session.state !== 'running') return;
+      if (session.state !== 'running' || session.device !== device) return;
       const png = await screencap(device.serial).catch(() => null);
       store.saveScreenshot(app.id, png);
     }, 9000);
@@ -558,6 +564,9 @@ class SessionManager {
     session.streamRetries = 0;
     session.login = null;
     session.signedInAs = null;
+    session.display = undefined; // the fresh phone has the normal phone screen, whatever the old one was set to
+    session.touched = false; // the app on the fresh phone has not been used yet
+    clearTimeout(session.timers.displayWarn);
     session.loginEpoch = (session.loginEpoch || 0) + 1;
     this.broadcast(session, { type: 'notice', text: 'The phone crashed. Starting a fresh one with your app.' });
     this.setState(session, 'queued', 'Starting a fresh phone');
@@ -678,7 +687,8 @@ class SessionManager {
     if (!SAFE_NAME.test(pkg) || !device) return;
     const serial = device.serial;
     grantEverything(serial, pkg).catch(() => {}); // reads the permission list once; granting waits for a sign-in
-    if (device.root === undefined) appstate.hasRoot(serial).then((r) => device.root === undefined && (device.root = r)).catch(() => {});
+    // A phone that did not answer in time (null) is asked again at the first sign-in; only a real answer is kept.
+    if (device.root === undefined) appstate.hasRoot(serial).then((r) => r !== null && device.root === undefined && (device.root = r)).catch(() => {});
     if (!device.display) {
       shell(serial, 'wm size', { timeout: 10000 })
         .then((out) => {
@@ -705,6 +715,8 @@ class SessionManager {
   async loginAs(session, accountId) {
     if (session.state !== 'running' || session.login) return;
     await this.wake(session);
+    // Waking can take a moment: a second press, or the end of the session, may have happened meanwhile.
+    if (session.state !== 'running' || session.login || !session.device) return;
     const account = store.account(session.app, accountId);
     if (!account) return this.broadcast(session, { type: 'login', state: 'failed', label: '', message: 'That account no longer exists.' });
     const { app } = session;
@@ -745,8 +757,17 @@ class SessionManager {
           log('session', `${session.id.slice(0, 6)}   waited ${((Date.now() - th) / 1000).toFixed(1)}s for the sign-in helper (${dev.a11y && dev.a11y.ready ? 'ready' : 'not ready; signing in without it'})`);
         }
       }
-      if (session.device.root === undefined) session.device.root = await appstate.hasRoot(serial);
-      const root = session.device.root;
+      // Root decides whether saved sign-ins and the wipe can be used. An answer that failed (null: a timeout on a busy
+      // PC) is asked once more and, if still unknown, only treated as "no root" for this sign-in, never remembered.
+      let root = dev.root;
+      if (root === undefined) {
+        let r = await appstate.hasRoot(serial);
+        if (r === null && current()) r = await appstate.hasRoot(serial);
+        if (!current()) return;
+        if (r !== null) dev.root = r;
+        else log('session', `${session.id.slice(0, 6)}   could not tell whether the phone has root; signing in without saved sign-ins this time`);
+        root = r === true;
+      }
       const startCmd = app.activity && SAFE_NAME.test(app.activity) ? `am start -W -n '${pkg}/${app.activity}' >/dev/null 2>&1` : `monkey -p '${pkg}' -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1`;
       // Permissions survive logging out (they are not app data), so grant them once per phone.
       const device = session.device;
@@ -912,20 +933,32 @@ class SessionManager {
     await this.wake(session);
     if (session.device !== device) return;
     await shell(device.serial, cmds.join('; '), { timeout: 15000 });
+    if (session.device !== device || session.state === 'ended') return; // the phone was replaced or the session ended meanwhile
     session.display = { size: size || (session.display && session.display.size) || 'phone', orient: orient || (session.display && session.display.orient) || 'portrait' };
     log('session', `${session.id.slice(0, 6)} screen: ${session.display.size}, ${session.display.orient} (applied in ${((Date.now() - t0) / 1000).toFixed(1)}s)`);
     session.displayAt = t0; // the video's next new size says when it showed (see startStream)
     // Some apps lock the screen's orientation (seen 2026-12-11: an app allowing only landscape on tablets). Then nothing turns,
     // which looked like a hang: say so instead.
+    // On a busy PC the new shape can take well over 2.5 s to reach the video, so this does not judge early: it looks
+    // every half second for up to WARN_AFTER ms and only speaks if the video never changed shape in all that time.
+    // The video's size handler (startStream) clears session.displayAt when a new size arrives, so a changed size never warns.
+    clearTimeout(session.timers.displayWarn);
     if (orient === 'portrait' || orient === 'landscape') {
-      setTimeout(() => {
+      const WARN_AFTER = 12000;
+      const look = () => {
+        if (session.device !== device || session.state !== 'running' || session.displayAt !== t0) return; // moved on, or the size changed
         const sz = session.stream && session.stream.size;
-        if (!sz || session.device !== device || session.state !== 'running') return;
-        const shown = sz.w > sz.h ? 'landscape' : 'portrait';
+        const shown = sz && (sz.w > sz.h ? 'landscape' : 'portrait');
         if (shown === orient) return;
+        if (Date.now() - t0 < WARN_AFTER || !sz) {
+          if (Date.now() - t0 < WARN_AFTER + 10000) session.timers.displayWarn = setTimeout(look, 500); // no video yet: keep waiting
+          return;
+        }
+        session.displayAt = 0;
         log('session', `${session.id.slice(0, 6)}   ${session.app.package} keeps the screen in ${shown}`);
-        if (session.client) session.client.send(JSON.stringify({ type: 'info', text: `${session.app.name} keeps the screen in ${shown}, so it can't turn to ${orient}.` }));
-      }, 2500);
+        this.broadcast(session, { type: 'info', text: `${session.app.name} keeps the screen in ${shown}, so it can't turn to ${orient}.` });
+      };
+      session.timers.displayWarn = setTimeout(look, 2500);
     }
     this.broadcast(session); // the page's rulers show the new size
   }
@@ -947,6 +980,7 @@ class SessionManager {
   async appAction(session, kind) {
     if (session.state !== 'running' || session.login) return;
     await this.wake(session);
+    if (session.state !== 'running' || session.login) return; // a sign-in, a second press or the end came in while waking
     const pkg = session.app.package;
     if (!SAFE_NAME.test(pkg)) return;
     const device = session.device;
@@ -973,6 +1007,9 @@ class SessionManager {
   }
 
   attach(session, ws, opts = {}) {
+    // A connection that already closed before it got here never fires 'close' again: attaching it would leave the
+    // session believing someone is watching, so its idle timer would never run and the phone stay in use.
+    if (ws.readyState > 1) return this.armIdle(session);
     session.maxSize = this.streamSize(opts.max);
     if (session.client && session.client !== ws) {
       const old = session.client;
@@ -997,7 +1034,7 @@ class SessionManager {
       session.info = null;
     }
     if (session.login) this.broadcast(session, { type: 'login', state: 'working', id: session.login.id, label: session.login.label, step: session.login.step });
-    if (session.device) this.wake(session).then(() => session.client === ws && session.state !== 'installing' && this.startStream(session));
+    if (session.device) this.wake(session).then(() => session.client === ws && session.state !== 'installing' && this.startStream(session)).catch(() => {});
 
     ws.on('message', (data, isBinary) => {
       if (isBinary) return;
@@ -1015,12 +1052,20 @@ class SessionManager {
       this.stopStream(session);
       this.armIdle(session);
       // Tab closed (or connection lost): freeze the phone while we wait to see if they come back.
-      clearTimeout(session.timers.pause);
-      session.timers.pause = setTimeout(() => {
-        if (!session.client && !session.login && session.device) this.pool.pause(session.device, { trim: true });
-      }, 3000);
+      this.armPause(session);
     });
     ws.on('error', () => {});
+  }
+
+  // Nobody is watching: freeze the phone in a few seconds. Not while it is still being set up (an app being installed
+  // or opened would stall until the visitor came back; setup freezes it itself when it finishes), nor while a sign-in runs.
+  armPause(session) {
+    clearTimeout(session.timers.pause);
+    session.timers.pause = setTimeout(() => {
+      const d = session.device;
+      if (session.client || session.login || !d || session.state === 'ended' || d.settingUp) return;
+      this.pool.pause(d, { trim: true });
+    }, 3000);
   }
 
   // Make sure the session's phone is running (it may have been paused while nobody was watching).
@@ -1039,16 +1084,17 @@ class SessionManager {
       session.timers.pause = setTimeout(() => {
         if (!session.hidden) return;
         this.stopStream(session);
-        if (!session.login && session.device) this.pool.pause(session.device);
+        if (!session.login && session.device && !session.device.settingUp) this.pool.pause(session.device);
       }, cfg.PAUSE_HIDDEN_SECONDS * 1000);
     } else if (session.device && session.client) {
       if (session.stream && !session.device.paused) return; // still live: nothing to restart
       const ws = session.client;
-      this.wake(session).then(() => session.client === ws && !session.hidden && this.startStream(session));
+      this.wake(session).then(() => session.client === ws && !session.hidden && this.startStream(session)).catch(() => {});
     }
   }
 
   armIdle(session) {
+    if (session.state === 'ended') return;
     clearTimeout(session.timers.idle);
     session.timers.idle = setTimeout(() => {
       if (!session.client) this.end(session, 'Nobody was connected, so the phone was shut down.');
@@ -1071,25 +1117,38 @@ class SessionManager {
     });
     session.stream = stream;
     let dropping = false;
+    let resetAt = 0;
+    const live = () => session.stream === stream; // a stopped stream's last events must not reach the page
 
     stream.on('size', (size) => {
+      if (!live()) return;
       if (session.displayAt && Date.now() - session.displayAt < 15000) {
         log('session', `${session.id.slice(0, 6)}   new screen shape on the video ${((Date.now() - session.displayAt) / 1000).toFixed(1)}s after it was asked for`);
         session.displayAt = 0;
       }
       this.broadcast(session, { type: 'size', ...size });
     });
-    stream.on('clipboard', (text) => this.broadcast(session, { type: 'clipboard', text }));
+    stream.on('clipboard', (text) => live() && this.broadcast(session, { type: 'clipboard', text }));
     stream.on('packet', (p) => {
+      if (!live()) return;
       if (!p.config) session.lastFrameAt = Date.now();
       if (ws.readyState !== 1) return;
       // If the visitor's connection cannot keep up, skip frames until the next keyframe instead of building lag.
       if (!p.config) {
         if (dropping) {
-          if (!p.key || ws.bufferedAmount > 256 * 1024) return;
+          if (!p.key || ws.bufferedAmount > 256 * 1024) {
+            // The request for a new keyframe can be lost (the encoder was restarting): ask again, or the picture
+            // would stay frozen for good once the connection has caught up.
+            if (ws.bufferedAmount <= 256 * 1024 && Date.now() - resetAt > 2000) {
+              resetAt = Date.now();
+              stream.simple(MSG.RESET_VIDEO);
+            }
+            return;
+          }
           dropping = false;
         } else if (ws.bufferedAmount > 2 * 1024 * 1024) {
           dropping = true;
+          resetAt = Date.now();
           stream.simple(MSG.RESET_VIDEO);
           return;
         }

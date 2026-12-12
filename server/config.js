@@ -16,7 +16,11 @@ const env = (key, fallback) => {
   const v = process.env[key] !== undefined && process.env[key] !== '' ? process.env[key] : local[key];
   return v === undefined || v === null || v === '' ? fallback : v;
 };
-const num = (key, fallback) => Number(env(key, fallback));
+// A setting that is not a number (a typo) uses its default: NaN would silently break every comparison made with it.
+const num = (key, fallback) => {
+  const n = Number(env(key, fallback));
+  return Number.isFinite(n) ? n : fallback;
+};
 const bool = (key, fallback) => /^(1|true|yes|on)$/i.test(String(env(key, fallback)));
 
 function findSdk() {
@@ -91,7 +95,10 @@ module.exports = {
   EMULATOR: SDK ? path.join(SDK, 'emulator', exe('emulator')) : null,
   AAPT2: SDK ? env('AAPT2', findAapt2(SDK)) : null,
 
-  SCRCPY_SERVER: env('SCRCPY_SERVER', path.join(ROOT, 'vendor', 'scrcpy-server-v5.0.1')),
+  // The "-secure" build is scrcpy-server 5.0.1 with one change (vendor/scrcpy-server-v5.0.1-secure.patch): running as
+  // root, as it does on these phones, it captures through a secure display, so screens an app marks as secure (login,
+  // PIN and OTP screens with FLAG_SECURE) show instead of black. If Android refuses, it captures as before.
+  SCRCPY_SERVER: env('SCRCPY_SERVER', [path.join(ROOT, 'vendor', 'scrcpy-server-v5.0.1-secure'), path.join(ROOT, 'vendor', 'scrcpy-server-v5.0.1')].find((p) => fs.existsSync(p))),
   SCRCPY_VERSION: env('SCRCPY_VERSION', '5.0.1'),
 
   // The emulator profile and clean snapshot every session starts from (created by `npm run setup`).
