@@ -935,6 +935,13 @@ class DevicePool extends EventEmitter {
           // ("screen share protection"). The phone's whole screen is always captured here, so sign-in and OTP screens
           // came out black. These are test phones: show them. (Screens an app itself marks as secure are not affected.)
           'settings put global disable_screen_share_protections_for_apps_and_notifications 1',
+          // The Light phone is Google's test-device image (ATD), which switches off drawing for ordinary Android
+          // screens to save CPU (debug.hwui.drawing_enabled=0). Then the on-screen keyboard never appeared (it is such
+          // a screen, and apps only show it once they draw a frame), and apps that are not drawn with their own engine
+          // (most non-Flutter apps) stayed black. Seen and fixed 2026-12-12. Switched on before any app starts; the
+          // keyboard, already running from the snapshot, is restarted so it draws too.
+          'setprop debug.hwui.drawing_enabled 1',
+          'am force-stop com.android.inputmethod.latin',
           'input keyevent KEYCODE_HOME',
           ...(atd && !cfg.PHONE_WIFI ? ['svc wifi enable'] : []),
         ].join('; '),

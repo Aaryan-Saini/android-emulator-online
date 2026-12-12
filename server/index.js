@@ -266,10 +266,13 @@ async function route(req, res) {
   if (req.method === 'POST' && (r = m(/^\/api\/apps\/([\w-]+)\/sessions$/))) {
     const app = store.get(r[1]);
     if (!app) return json(res, 404, { error: 'This app does not exist or was deleted.' });
-    // The kind asked for; else, on this PC, the kind marked Default in the Phone menu; else the visitor's own last choice.
+    // The kind picked on the page wins: picked in this tab (phone), else the last one picked in this browser (pref);
+    // only a browser that never picked one gets the kind marked Default on this PC (2026-12-12: what is selected wins).
     const local = localAdmin(req);
-    const kind = url.searchParams.get('phone') || (local && readDefaults().phone) || url.searchParams.get('pref');
-    const session = sessions.create(app, clientIp(req), kind, { local, fresh: url.searchParams.get('new') === '1' });
+    const kind = url.searchParams.get('phone') || url.searchParams.get('pref') || (local && readDefaults().phone) || null;
+    const q = (k, ok) => (ok.includes(url.searchParams.get(k)) ? url.searchParams.get(k) : undefined);
+    const display = { size: q('size', ['phone', 'tablet']), orient: q('orient', ['portrait', 'landscape']) };
+    const session = sessions.create(app, clientIp(req), kind, { local, fresh: url.searchParams.get('new') === '1', display });
     return json(res, 201, { session: session.status() });
   }
   if ((r = m(/^\/api\/sessions\/([\w-]+)$/))) {

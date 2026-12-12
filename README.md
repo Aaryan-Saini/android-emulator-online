@@ -33,7 +33,7 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 - Real Android 15 on a Pixel 7 screen. Tap, swipe, fling, long-press and pinch, with Android's own gestures.
 - Smooth scrolling with a mouse wheel or trackpad: the wheel drives a virtual finger instead of jumping in steps, and frames are shown at an even pace.
 - Type on your keyboard in any layout, including characters made with AltGr (`@`, `€`, `{`). Copy and paste works both ways between your computer and the phone.
-- Rotate, take full-resolution screenshots, refresh a stuck or black picture without touching the app, restart or clear the app, go full screen.
+- Rotate, take full-resolution screenshots (copied to the clipboard as well, ready to paste), refresh a stuck or black picture without touching the app, restart or clear the app, go full screen.
 
 ### Built for testing apps with several roles
 
@@ -54,7 +54,7 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 ### Every screen in one menu
 
 - **Phone or tablet, portrait or landscape.** Tablet gives the phone a common 10-inch screen (800 × 1280), so apps show their tablet layout. Rotation is instant (no animation), and if the app itself only allows one orientation, the page says so.
-- **Remembered.** Press **Make default** next to Standard or Light in the Phone menu, and every new phone on this computer opens as that kind, in every browser. The screen and orientation you pick are kept too.
+- **Remembered.** The kind of phone, screen and orientation you pick last are what your next phones open with, already in that shape before the app opens, also when you pick them while the app is still loading. **Make default** next to Standard or Light sets the kind for browsers on this computer that have not picked one yet.
 - **Standard or Light phone.** A Light phone uses about 2.5 GB of memory instead of about 4 GB and opens apps faster. Both run apps built only for ARM phones.
 - **New phone** opens the app on another phone in a new tab; **Two phones side by side** puts a second phone next to this one.
 
@@ -170,6 +170,7 @@ flowchart LR
 
 - **Phones** are Android emulators that start read-only from one clean snapshot, so every session gets the same fresh phone and nothing is kept. Each phone is walled off from your computer: apps on it can reach the internet, but not the emulator controls, this server or other phones.
 - **Video** comes from [scrcpy](https://github.com/Genymobile/scrcpy) on the phone and is decoded in the browser with WebCodecs. Each browser gets exactly the size it shows, and late frames are dropped so lag never builds up.
+- **The Light phone draws every app.** It is Google's test-device image, which switches off drawing for ordinary Android screens to save CPU; the phones switch it back on, so the on-screen keyboard and apps not drawn with their own engine show too.
 - **Sign-in, PIN and OTP screens show** instead of going black. Android hides screens an app marks as secure from any capture, and Android 15 also hides password and code boxes while the screen is captured. The phones turn the second off, and they use a slightly changed scrcpy-server (`vendor/scrcpy-server-v5.0.1-secure`, changes in the `.patch` next to it) that captures through a secure display, which these root test phones are allowed to make. If Android ever refuses, it captures the normal way.
 - **Sign-in** reads the screen through Android's accessibility layer and fills fields the way a password manager does, checking each value before pressing the button.
 - **Apps draw through ANGLE** inside the phone (OpenGL ES turned into Vulkan), which avoids a software renderer that crashed phones and makes apps smoother.

@@ -523,6 +523,8 @@
     try {
       const { defaults } = await api('/api/defaults', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(change) });
       savedDefault = defaults || change;
+      // Pressing Make default is also choosing it here: this browser's next phones open as it too.
+      if (change.phone) prefs.set(PHONE_KEY, change.phone);
       const screen = [change.size && `a ${change.size} screen`, change.orient].filter(Boolean).join(', ');
       toast(change.phone ? `New phones now open as ${kindName(change.phone)} phones.` : `New phones now open with ${screen || 'this screen'}.`);
     } catch (e) {
@@ -545,12 +547,17 @@
       }
       sessionStorage.removeItem(storeKey);
     }
-    // A kind picked in this tab (Phone menu) is used as is. Otherwise the server decides: on this PC it opens the
-    // kind marked Default; a visitor's last choice in their own browser is only a hint for it.
+    // What is selected wins: the kind picked in this tab, else the last kind picked in this browser (pref); only a
+    // browser that never picked one gets this PC's Default (the server decides that). The chosen screen goes along,
+    // so the phone has that shape before the app opens instead of turning after it.
     const query = new URLSearchParams();
     const picked = sessionStorage.getItem(PICKED_KEY);
     if (picked) query.set('phone', picked);
     else if (prefs.get(PHONE_KEY)) query.set('pref', prefs.get(PHONE_KEY));
+    if (!embed) {
+      query.set('size', displayPref.size);
+      query.set('orient', displayPref.orient);
+    }
     if (freshPhone) query.set('new', '1');
     const qs = query.toString();
     const { session } = await api(`/api/apps/${appId}/sessions${qs ? `?${qs}` : ''}`, { method: 'POST' });
@@ -1174,17 +1181,28 @@
     connect();
     toast('Refreshing the screen…', 1800);
   });
+  // A screenshot is saved as a file and copied to the clipboard, ready to paste into a chat or a bug report.
   $('shotBtn').addEventListener('click', async () => {
     if (!live()) return;
+    const resP = fetch(`/api/sessions/${sessionId}/screenshot`).then((r) => {
+      if (!r.ok) throw new Error('no screenshot');
+      return r;
+    });
+    const blobP = resP.then((r) => r.clone().blob()).then((b) => (b.type === 'image/png' ? b : new Blob([b], { type: 'image/png' })));
+    // Handed to the clipboard right away, still inside the click (browsers only allow writing during one), with the
+    // picture following when it arrives.
+    let copiedP = Promise.resolve(false);
     try {
-      const res = await fetch(`/api/sessions/${sessionId}/screenshot`);
-      if (!res.ok) throw new Error();
-      const blob = await res.blob();
+      if (navigator.clipboard && window.ClipboardItem) copiedP = navigator.clipboard.write([new ClipboardItem({ 'image/png': blobP })]).then(() => true, () => false);
+    } catch {}
+    try {
+      const res = await resP;
+      const blob = await blobP;
       const name = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
-      const a = el('a', { href: URL.createObjectURL(blob), download: name ? name[1] : 'screenshot.png' });
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      toast('Screenshot saved');
+      const link = el('a', { href: URL.createObjectURL(blob), download: name ? name[1] : 'screenshot.png' });
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+      toast((await copiedP) ? 'Screenshot copied to the clipboard. Also saved to your downloads.' : 'Screenshot saved to your downloads. It could not be copied to the clipboard.');
     } catch {
       toast('Could not take a screenshot');
     }

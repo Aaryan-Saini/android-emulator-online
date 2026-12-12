@@ -115,7 +115,7 @@ class SessionManager {
     return [...this.sessions.values()].filter((s) => s.state !== 'ended');
   }
 
-  create(app, ip, phone, { local = false, fresh = false } = {}) {
+  create(app, ip, phone, { local = false, fresh = false, display = null } = {}) {
     if (local) {
       // On the PC it runs on there is no limit per person: every phone the computer can hold. Opening an app whose tab
       // was closed in the last IDLE_SECONDS continues that phone; a second tab while the first is still open, another
@@ -142,6 +142,8 @@ class SessionManager {
     }
     const session = new Session(app, ip, phone);
     session.local = local;
+    // The screen chosen on the page, applied before the app opens (see setup).
+    if (display && (display.size === 'tablet' || display.orient === 'landscape')) session.wantDisplay = display;
     this.sessions.set(session.id, session);
     log('session', `${session.id.slice(0, 6)} created for ${app.package} (${session.phone} phone${local ? ', on this PC' : ''})`);
     this.persistSoon();
@@ -412,6 +414,7 @@ class SessionManager {
     // From then on this run has nothing left to do: it must not end or change the session.
     const gone = () => session.state === 'ended' || session.device !== device;
     if (!device) return;
+    session.displayReady = false; // a new phone: its own setup turns it upright first
     device.settingUp = true;
     try {
       this.setState(session, 'installing', `Installing ${app.name}`);
@@ -452,6 +455,13 @@ class SessionManager {
       // once the phone is walled off from this PC.
       if (device.setupDone) await device.setupDone.catch(() => {});
       if (gone()) return;
+      // The screen chosen on the page (phone or tablet, portrait or landscape) before the app opens, so it does not
+      // open upright and then turn. From here on a new choice is applied at once.
+      session.displayReady = true;
+      if (session.wantDisplay && (session.wantDisplay.size === 'tablet' || session.wantDisplay.orient === 'landscape')) {
+        await this.setDisplay(session, session.wantDisplay.size, session.wantDisplay.orient).catch(() => {});
+        if (gone()) return;
+      }
       // If Wi-Fi was coming up in parallel during APK install on a fresh phone, give it at most a short beat now
       // (1 s on a phone woken from a freeze: it is normally online already, the check itself takes 0.2-0.8 s).
       if (device.netReady) await Promise.race([device.netReady, sleep(device.netWaitMs || 5000)]).catch(() => {});
@@ -564,7 +574,11 @@ class SessionManager {
     session.streamRetries = 0;
     session.login = null;
     session.signedInAs = null;
-    session.display = undefined; // the fresh phone has the normal phone screen, whatever the old one was set to
+    // The fresh phone starts with the normal phone screen; the screen the visitor had chosen is applied to it again
+    // before the app opens (see setup).
+    if (session.display) session.wantDisplay = { ...session.display };
+    session.display = undefined;
+    session.displayReady = false;
     session.touched = false; // the app on the fresh phone has not been used yet
     clearTimeout(session.timers.displayWarn);
     session.loginEpoch = (session.loginEpoch || 0) + 1;
@@ -919,8 +933,19 @@ class SessionManager {
   // between phone and tablet, so apps show their tablet layouts. The video follows the new
   // shape by itself. The phone is thrown away after the session, so nothing has to be put back.
   async setDisplay(session, size, orient) {
+    const want = {
+      size: size === 'tablet' || size === 'phone' ? size : (session.wantDisplay && session.wantDisplay.size) || undefined,
+      orient: orient === 'portrait' || orient === 'landscape' ? orient : (session.wantDisplay && session.wantDisplay.orient) || undefined,
+    };
+    // Chosen while the phone is still starting or the app is being installed: remembered, and applied once the
+    // phone's own setup is done, before the app opens (see setup), so the app opens in that shape. A choice made
+    // while loading used to be dropped (2026-12-12).
+    session.wantDisplay = want;
     const device = session.device;
-    if (!device || session.state !== 'running') return;
+    if (!device || !(session.state === 'running' || session.displayReady)) return;
+    // Already like this: nothing to do (the page asks again when the phone is ready).
+    const now = session.display || { size: 'phone', orient: 'portrait' };
+    if ((!size || size === now.size) && (!orient || orient === now.orient)) return;
     // No window/transition animations (phones started before this was set at start, see pool.waitForBoot).
     const cmds = ['settings put global window_animation_scale 0', 'settings put global transition_animation_scale 0'];
     if (size === 'tablet') cmds.push(`wm size ${TABLET.size}`, `wm density ${TABLET.density}`);
