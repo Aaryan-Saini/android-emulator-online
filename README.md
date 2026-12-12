@@ -33,7 +33,7 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 - Real Android 15 on a Pixel 7 screen. Tap, swipe, fling, long-press and pinch, with Android's own gestures.
 - Smooth scrolling with a mouse wheel or trackpad: the wheel drives a virtual finger instead of jumping in steps, and frames are shown at an even pace.
 - Type on your keyboard in any layout, including characters made with AltGr (`@`, `€`, `{`). Copy and paste works both ways between your computer and the phone.
-- Rotate, take full-resolution screenshots, restart or clear the app, go full screen.
+- Rotate, take full-resolution screenshots, refresh a stuck or black picture without touching the app, restart or clear the app, go full screen.
 
 ### Built for testing apps with several roles
 

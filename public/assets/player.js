@@ -1164,6 +1164,16 @@
   $('clearBtn').addEventListener('click', () => {
     if (confirm(`Clear all data for ${app ? app.name : 'this app'} and open it again? You will be signed out of it.`)) send({ t: 'app', k: 'clear' });
   });
+  // Refresh the screen: connect to the same phone again, which restarts its video. For a picture that went black or
+  // stopped moving; the phone, the app and what is on it stay exactly as they are (unlike reloading the page).
+  let refreshedAt = 0;
+  $('refreshBtn').addEventListener('click', () => {
+    if (!sessionId || sessionOver || state === 'ended' || Date.now() - refreshedAt < 1500) return;
+    refreshedAt = Date.now();
+    retries = 0;
+    connect();
+    toast('Refreshing the screen…', 1800);
+  });
   $('shotBtn').addEventListener('click', async () => {
     if (!live()) return;
     try {
