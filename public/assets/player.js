@@ -697,11 +697,12 @@
   let switchingKind = false;
   async function chooseKind(kind) {
     closeDeviceMenu();
+    if (switchingKind) return; // the phone being started keeps the kind it was asked for; the saved choice must match it
     prefs.set(PHONE_KEY, kind);
     try {
       sessionStorage.setItem(PICKED_KEY, kind);
     } catch {}
-    if (kind === phoneNow || switchingKind) return;
+    if (kind === phoneNow) return;
     switchingKind = true; // a second click while the first is switching must not start a second phone
     toast(`Starting a ${kindName(kind).toLowerCase()} phone with your app…`);
     try {
@@ -796,7 +797,18 @@
     renderAssist();
   }
 
+  let startingNew = false;
   async function startNew() {
+    if (startingNew) return; // two quick clicks must not start two phones
+    startingNew = true;
+    try {
+      await startNewOnce();
+    } finally {
+      startingNew = false;
+    }
+  }
+
+  async function startNewOnce() {
     sessionStorage.removeItem(storeKey);
     freshPhone = true;
     forgetSignIn();
@@ -900,13 +912,16 @@
       if (retries > 3) {
         try {
           const { session } = await api(`/api/sessions/${sessionId}`);
+          if (ws !== sock) return;
           if (session.state === 'ended') return setState('ended', session);
         } catch (err) {
+          if (ws !== sock) return;
           if (err.status === 404) {
             sessionStorage.removeItem(storeKey);
             return setState('ended', { message: 'This session is over.', error: false });
           }
         }
+        if (ws !== sock) return; // refreshed or replaced while the check was running
       }
       setState('reconnecting');
       setTimeout(() => ws === sock && connect(), Math.min(8000, 400 * 2 ** Math.min(retries, 5)));
@@ -1167,15 +1182,17 @@
       canvas.focus({ preventScroll: true });
     }),
   );
-  $('restartBtn').addEventListener('click', () => send({ t: 'app', k: 'restart' }));
+  $('restartBtn').addEventListener('click', () => (live() ? send({ t: 'app', k: 'restart' }) : toast('The phone is not connected right now.')));
   $('clearBtn').addEventListener('click', () => {
+    if (!live()) return toast('The phone is not connected right now.');
     if (confirm(`Clear all data for ${app ? app.name : 'this app'} and open it again? You will be signed out of it.`)) send({ t: 'app', k: 'clear' });
   });
   // Refresh the screen: connect to the same phone again, which restarts its video. For a picture that went black or
   // stopped moving; the phone, the app and what is on it stay exactly as they are (unlike reloading the page).
   let refreshedAt = 0;
   $('refreshBtn').addEventListener('click', () => {
-    if (!sessionId || sessionOver || state === 'ended' || Date.now() - refreshedAt < 1500) return;
+    // Not while a new phone is being set up: sessionId is still the old phone's then.
+    if (!sessionId || sessionOver || state === 'ended' || state === 'connecting' || Date.now() - refreshedAt < 1500) return;
     refreshedAt = Date.now();
     retries = 0;
     connect();

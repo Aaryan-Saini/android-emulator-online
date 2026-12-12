@@ -172,11 +172,17 @@ async function extractIcon(apk, info, outDir) {
     // Pre-Android-8 style icon at another density of the same resource.
     if (owner) {
       const raster = owner.values.filter((v) => isRaster(v.file)).sort((a, b) => densityRank(b.config) - densityRank(a.config))[0];
-      if (raster) return { kind: 'image', file: await save(raster.file, 'icon') };
+      if (raster) {
+        const file = await save(raster.file, 'icon');
+        if (file) return { kind: 'image', file };
+      }
     }
     const legacy = res.byName.get('mipmap/ic_launcher') || res.byName.get('drawable/ic_launcher');
     const r = legacy && resolveRef(res, `@${legacy.name}`);
-    if (r && r.file) return { kind: 'image', file: await save(r.file, 'icon') };
+    if (r && r.file) {
+      const file = await save(r.file, 'icon');
+      if (file) return { kind: 'image', file };
+    }
     return null;
   } finally {
     await zip.close();
@@ -201,7 +207,7 @@ async function unpackBundle(bundle, dir) {
     for (const entry of apks) {
       const safe = path.basename(entry).replace(/[^\w.-]/g, '_');
       let name = safe;
-      for (let i = 2; names.includes(name); i++) name = `${i}-${safe}`;
+      for (let i = 2; names.some((n) => n.toLowerCase() === name.toLowerCase()); i++) name = `${i}-${safe}`; // Windows file names ignore case
       names.push(name); // listed before unpacking, so a failed one is cleaned up with the rest
       await zip.extract(entry, path.join(dir, name), budget);
       budget -= (await fs.promises.stat(path.join(dir, name))).size;

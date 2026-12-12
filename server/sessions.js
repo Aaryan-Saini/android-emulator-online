@@ -640,10 +640,11 @@ class SessionManager {
       },
       async text(v) {
         const stream = s();
-        if (!stream) return void (await typeText(serial, v));
+        if (!stream) return void (await typeText(serial, v, a11y));
         // Small paced bursts: a single blast can lose keystrokes while the app is busy.
-        for (let i = 0; i < v.length; i += 2) {
-          stream.text(v.slice(i, i + 2));
+        const chars = Array.from(v); // by character, so an emoji is never split in half
+        for (let i = 0; i < chars.length; i += 2) {
+          stream.text(chars.slice(i, i + 2).join(''));
           await sleep(22);
         }
         await sleep(60);
@@ -958,6 +959,7 @@ class SessionManager {
     await this.wake(session);
     if (session.device !== device) return;
     await shell(device.serial, cmds.join('; '), { timeout: 15000 });
+    if (size) device.display = undefined; // the screen size changed: the sign-in's cached size (fastIo, warmSignIn) is stale
     if (session.device !== device || session.state === 'ended') return; // the phone was replaced or the session ended meanwhile
     session.display = { size: size || (session.display && session.display.size) || 'phone', orient: orient || (session.display && session.display.orient) || 'portrait' };
     log('session', `${session.id.slice(0, 6)} screen: ${session.display.size}, ${session.display.orient} (applied in ${((Date.now() - t0) / 1000).toFixed(1)}s)`);
@@ -999,7 +1001,7 @@ class SessionManager {
     const value = which === 'username' ? account.username : which === 'password' ? account.password : extra && account.extras[Number(extra[1])] ? account.extras[Number(extra[1])].value : '';
     if (!value) return;
     if (session.stream) session.stream.text(value);
-    else await typeText(session.device.serial, value).catch(() => {});
+    else await typeText(session.device.serial, value, session.device.a11y).catch(() => {});
   }
 
   async appAction(session, kind) {
@@ -1114,7 +1116,7 @@ class SessionManager {
     } else if (session.device && session.client) {
       if (session.stream && !session.device.paused) return; // still live: nothing to restart
       const ws = session.client;
-      this.wake(session).then(() => session.client === ws && !session.hidden && this.startStream(session)).catch(() => {});
+      this.wake(session).then(() => session.client === ws && !session.hidden && session.state !== 'installing' && this.startStream(session)).catch(() => {});
     }
   }
 
@@ -1192,7 +1194,8 @@ class SessionManager {
       // session to a fresh phone, which is better than ending it here.
       if (session.streamRetries++ < 10) {
         log('session', `${session.id.slice(0, 6)} stream closed (${reason}), restarting`);
-        setTimeout(() => session.device && this.startStream(session), 1500);
+        // Skip if the session moved to a fresh phone meanwhile (still installing) or the visitor left.
+        setTimeout(() => session.device && session.client === ws && session.state !== 'installing' && session.state !== 'ended' && this.startStream(session), 1500);
       } else {
         this.end(session, 'Lost the connection to the phone screen.', true);
       }

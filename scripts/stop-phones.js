@@ -8,6 +8,7 @@ const path = require('path');
 const cfg = require('../server/config');
 const { DevicePool, Device } = require('../server/pool');
 const { readJson } = require('../server/util');
+const { adb } = require('../server/adb');
 
 (async () => {
   const pool = new DevicePool();
@@ -17,7 +18,18 @@ const { readJson } = require('../server/util');
   const slots = new Set();
   const slotOf = (port) => (port - cfg.BASE_PORT) / 2;
   for (const port of running.keys()) slots.add(slotOf(port));
-  for (const serial of online) slots.add(slotOf(Number(serial.split('-')[1])));
+  // A phone adb lists but whose process was not found: only ours if it runs one of this project's phone profiles
+  // (or is in the saved list), so your own emulator on a port in the same range is left alone.
+  const avds = new Set(Object.values(cfg.PHONES));
+  for (const serial of online) {
+    const port = Number(serial.split('-')[1]);
+    if (running.has(port)) continue;
+    const name = await adb(serial, ['emu', 'avd', 'name'], { timeout: 5000 })
+      .then((r) => String(r.stdout).split(/\r?\n/)[0].trim())
+      .catch(() => '');
+    if (avds.has(name) || saved.some((s) => s.serial === serial)) slots.add(slotOf(port));
+    else console.log(`left ${serial} running (${name || 'unknown profile'}: not one of this project's phones)`);
+  }
   const ours = [...slots].filter((s) => Number.isInteger(s) && s >= 0 && s < cfg.MAX_SLOTS);
   await Promise.all(
     ours.map(async (slot) => {

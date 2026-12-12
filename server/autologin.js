@@ -12,7 +12,7 @@ const { sleep } = require('./util');
 const SYSTEM_PACKAGES = /^(android|com\.android\.settings|com\.android\.permissioncontroller|com\.google\.android\.permissioncontroller|com\.android\.systemui)$/;
 // Buttons that move past intro, consent and welcome screens. (Not a bare "Start": in a signed-in app that can
 // start something real, like a shift or a timer.)
-const ADVANCE = /^(allow|ok|okay|got it|continue|i understand.*|.*continue$|i agree|agree|agree and continue|accept|accept all|accept & continue|get started|next|skip|let'?s go|proceed|understood|sign ?in|log ?in|login|i already have an account|already have an account.*)$/i;
+const ADVANCE = /^(allow|ok|okay|got it|continue|i understand.*|.*continue$|i agree|agree|agree and continue|accept|accept all|accept & continue|get started|next|skip|let['’]?s go|proceed|understood|sign ?in|log ?in|login|i already have an account|already have an account.*)$/i;
 // What a sign-in form's fields ask for (their hint, label or id).
 const LOGIN_FIELD = /e-?mail|user ?name|user ?id|login|log ?in|sign ?in|phone|mobile|password|passcode|\bm?-?pin\b|organi[sz]ation|company|workspace|employee|member|account|\bcode\b|\b(staff|client|customer|student|login|member|tenant) ?id\b|^\s*id\s*$/i;
 // Boxes that are never part of a sign-in: typing a saved email or password there could send it to people.
@@ -77,7 +77,20 @@ const digitsOnly = (s) => String(s || '').replace(/\D+/g, '');
 function parseNodes(xml) {
   const attr = (n, a) => {
     const m = n.match(new RegExp(`\\s${a}="([^"]*)"`));
-    return m ? m[1].replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#10;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>') : '';
+    // One pass, so "&amp;quot;" stays "&quot;" and numeric entities (line breaks, apostrophes) are read too.
+    return m
+      ? m[1].replace(/&(#x[0-9a-f]+|#\d+|amp|quot|apos|lt|gt);/gi, (all, e) => {
+          const k = e.toLowerCase();
+          if (k === 'amp') return '&';
+          if (k === 'quot') return '"';
+          if (k === 'apos') return "'";
+          if (k === 'lt') return '<';
+          if (k === 'gt') return '>';
+          const code = k[1] === 'x' ? parseInt(k.slice(2), 16) : parseInt(k.slice(1), 10);
+          if (code === 9 || code === 10 || code === 13) return ' ';
+          return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+        })
+      : '';
   };
   const hMatch = xml.match(/<hierarchy\b([^>]*)>/);
   const rootW = hMatch ? Number(attr(hMatch[1], 'width')) || 1080 : 1080;
@@ -239,10 +252,34 @@ async function readScreen(serial, a11y, rememberedCustom = null) {
 
 const shellQuote = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 
-async function typeText(serial, text) {
-  // `input text` turns "%s" into a space; type in chunks so long values do not hit argument limits.
-  const escaped = String(text).replace(/ /g, '%s');
-  for (let i = 0; i < escaped.length; i += 80) await shell(serial, `input text ${shellQuote(escaped.slice(i, i + 80))}`, { timeout: 20000 });
+async function typeText(serial, text, a11y) {
+  // `input text` turns "%s" into a space and leaves every other "%" alone. A space is sent as "%s"; a real "%"
+  // followed by the letter s goes at the end of one command, so the two are not read as a space. Chunks of 80 keep
+  // long values under the argument limit, and a "%s" pair is never cut in two.
+  // `input text` can only type plain ASCII: anything else (accents, emoji, other scripts) is put on the phone's
+  // clipboard by the accessibility helper and pasted, when the helper is running.
+  const runs = String(text).match(/[\x20-\x7e]+|[^\x20-\x7e]+/gu) || [];
+  for (const run of runs) {
+    if (!/^[\x20-\x7e]/.test(run)) {
+      if (!a11y || !a11y.ready) continue; // nothing can type it
+      await a11y.setClipboard(run);
+      await shell(serial, 'input keyevent 279', { timeout: 10000 }); // KEYCODE_PASTE
+      await sleep(120);
+      continue;
+    }
+    const chars = Array.from(run);
+    const parts = [];
+    let cur = [];
+    chars.forEach((c, i) => {
+      cur.push(c === " " ? "%s" : c);
+      if (cur.length >= 80 || (c === "%" && chars[i + 1] === "s")) {
+        parts.push(cur.join(""));
+        cur = [];
+      }
+    });
+    if (cur.length) parts.push(cur.join(""));
+    for (const part of parts) await shell(serial, `input text ${shellQuote(part)}`, { timeout: 20000 });
+  }
 }
 
 // Slow but always-available input through `adb shell input` (used when no video stream is open).

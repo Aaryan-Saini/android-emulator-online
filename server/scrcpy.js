@@ -82,6 +82,7 @@ class ScrcpyStream extends EventEmitter {
     };
     this.proc.stdout.on('data', onLog);
     this.proc.stderr.on('data', onLog);
+    this.proc.on('error', (e) => log(`scrcpy ${this.serial}`, `could not start: ${e.message}`));
     this.proc.on('exit', () => {
       if (!this.video && this.onPushReset) this.onPushReset();
       this.close('server exited');
@@ -278,12 +279,28 @@ class ScrcpyStream extends EventEmitter {
   }
 
   text(str) {
-    const t = Buffer.from(str, 'utf8').subarray(0, 300);
-    const b = Buffer.alloc(5 + t.length);
-    b[0] = MSG.TEXT;
-    b.writeUInt32BE(t.length, 1);
-    t.copy(b, 5);
-    this.send(b);
+    // The phone accepts at most 300 bytes of text per message: longer text is sent in pieces, never cut in the
+    // middle of a character.
+    let part = '';
+    let bytes = 0;
+    const flush = () => {
+      if (!part) return;
+      const t = Buffer.from(part, 'utf8');
+      const b = Buffer.alloc(5 + t.length);
+      b[0] = MSG.TEXT;
+      b.writeUInt32BE(t.length, 1);
+      t.copy(b, 5);
+      this.send(b);
+      part = '';
+      bytes = 0;
+    };
+    for (const ch of String(str)) {
+      const n = Buffer.byteLength(ch, 'utf8');
+      if (bytes + n > 300) flush();
+      part += ch;
+      bytes += n;
+    }
+    flush();
   }
 
   // h, v: scroll amount in "wheel notches" (positive v scrolls content up, like a mouse wheel forward).

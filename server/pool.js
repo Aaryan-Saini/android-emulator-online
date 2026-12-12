@@ -208,8 +208,12 @@ class DevicePool extends EventEmitter {
     for (const d of [...this.devices]) if (d.adopted && d.state === 'busy' && !claimed.has(d)) this.destroy(d);
   }
 
-  async onlineSerials() {
-    const { stdout } = await adb(null, ['devices'], { timeout: 10000 }).catch(() => ({ stdout: '' }));
+  // strict: a failed look throws instead of reading as "no phones" (the watcher must not count that against phones).
+  async onlineSerials(strict = false) {
+    const { stdout } = await adb(null, ['devices'], { timeout: 10000 }).catch((e) => {
+      if (strict) throw e;
+      return { stdout: '' };
+    });
     return new Set(stdout.split(/\r?\n/).filter((l) => /^emulator-\d+\s+device\b/.test(l)).map((l) => l.split(/\s+/)[0]));
   }
 
@@ -219,15 +223,17 @@ class DevicePool extends EventEmitter {
     const tick = async () => {
       if (this.closed) return;
       try {
-        const online = await this.onlineSerials();
-        this.lastOnline = online;
+        // adb itself not answering (server restarting, slow) says nothing about the phones: only process checks then.
+        const online = await this.onlineSerials(true).catch(() => null);
+        if (online) this.lastOnline = online;
         for (const d of [...this.devices]) {
           if (d.state === 'booting' || d.state === 'stopping') continue;
           if (this.check(d)) continue;
+          if (!online) continue;
           d.missing = online.has(d.serial) ? 0 : d.missing + 1;
           if (d.missing >= 3) this.onExit(d, 'stopped responding'); // ~7 s, so a brief adb hiccup is not fatal
         }
-        await this.checkAndroid(online);
+        if (online) await this.checkAndroid(online);
       } catch (e) {
         log('pool', `checking the phones failed (${e.message}); trying again shortly`);
       } finally {
@@ -989,7 +995,7 @@ class DevicePool extends EventEmitter {
     // Phones grabbed immediately by a session run finishPostLaunch() after the app opens so APK install runs uncontested.
     if (device.state === 'ready') {
       this.pushScrcpy(device);
-      this.addTestMedia(device).catch(() => {});
+      device.mediaPush = this.addTestMedia(device).catch(() => {});
       const helper = this.startHelper(device);
       this.freezeWhenSettled(device, helper);
     }
@@ -1000,7 +1006,7 @@ class DevicePool extends EventEmitter {
   freezeWhenSettled(device, helper) {
     const prep = this.prepareSpare ? Promise.resolve(this.prepareSpare(device)).catch(() => {}) : Promise.resolve();
     if (!cfg.FREEZE_SPARE) return;
-    const settled = Promise.all([helper, device.setupDone, device.netReady].filter(Boolean).map((p) => Promise.resolve(p).catch(() => {})));
+    const settled = Promise.all([helper, device.setupDone, device.netReady, device.scrcpyPushing, device.mediaPush].filter(Boolean).map((p) => Promise.resolve(p).catch(() => {})));
     // Never frozen in the middle of an install: the install then hangs until its time limit, and every later
     // install on that phone waits behind it (seen 2026-12-10). Advance installs have their own time limit.
     device.freezing = Promise.all([Promise.race([settled, sleep(40000)]), prep])

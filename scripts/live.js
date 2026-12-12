@@ -215,9 +215,13 @@ function stopServer(port) {
 if (-not $c) { 'none'; exit }
 $s = Get-CimInstance Win32_Process -Filter "ProcessId=$($c.OwningProcess)"
 $w = Get-CimInstance Win32_Process -Filter "ProcessId=$($s.ParentProcessId)"
-if ($w -and $w.CommandLine -match 'run\\.js') { Stop-Process -Id $w.ProcessId -Force }
-if ($s.CommandLine -match 'index\\.js') { Stop-Process -Id $s.ProcessId -Force; 'stopped' } else { 'other' }`;
-    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8' }).trim();
+if ($s.CommandLine -and $s.CommandLine.ToLower().Contains($env:AEO_TARGET)) {
+  if ($w -and $w.CommandLine -match 'run\\.js') { Stop-Process -Id $w.ProcessId -Force }
+  Stop-Process -Id $s.ProcessId -Force; 'stopped'
+} else { 'other' }`;
+    // Only this project's server counts: another program's index.js or run.js on that port is left alone.
+    const target = path.join(ROOT, 'server', 'index.js').toLowerCase();
+    return execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { encoding: 'utf8', env: { ...process.env, AEO_TARGET: target } }).trim();
   }
   try {
     execFileSync('pkill', ['-f', path.join(ROOT, 'scripts', 'run.js')]);

@@ -326,6 +326,19 @@ server.on('upgrade', (req, socket, head) => {
     return socket.destroy();
   }
   socket.on('error', () => {}); // a connection reset must not raise an unhandled error
+  // Browsers always say which page opens a WebSocket: only our own pages (at whatever address they were opened,
+  // a tunnel's included) may attach to a phone. Another website open in the same browser may not.
+  if (req.headers.origin) {
+    let from = '';
+    try {
+      from = new URL(req.headers.origin).host.toLowerCase();
+    } catch {}
+    const hosts = [req.headers.host, ...String(req.headers['x-forwarded-host'] || '').split(',')].map((h) => String(h || '').trim().toLowerCase()).filter(Boolean);
+    if (!from || !hosts.includes(from)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      return socket.destroy();
+    }
+  }
   const wsUrl = new URL(req.url, 'http://local');
   const match = wsUrl.pathname.match(/^\/ws\/sessions\/([\w-]+)$/);
   const session = match && sessions.get(match[1]);

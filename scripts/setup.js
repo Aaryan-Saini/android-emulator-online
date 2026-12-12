@@ -66,6 +66,7 @@ function sdkInstall(tool, pkg) {
     const p = tool.toLowerCase().endsWith('.bat')
       ? spawn('cmd.exe', ['/d', '/s', '/c', `""${tool}" --sdk_root="${cfg.SDK}" "${pkg}""`], { stdio: ['pipe', 'inherit', 'inherit'], windowsVerbatimArguments: true })
       : spawn(tool, [`--sdk_root=${cfg.SDK}`, pkg], { stdio: ['pipe', 'inherit', 'inherit'] });
+    p.stdin.on('error', () => {}); // the tool may exit before the next answer is written
     const yes = setInterval(() => {
       try {
         p.stdin.write('y' + String.fromCharCode(10)); // accept the SDK licence if it asks
@@ -154,7 +155,7 @@ function readAvdMeta(name) {
 }
 
 function adoptExistingAvds() {
-  if (force || gpuArg || AS_KIND || args.includes('--avd=') || fs.existsSync(cfg.EMULATOR_FILE)) return null;
+  if (force || gpuArg || AS_KIND || args.some((a) => a.startsWith('--avd=')) || fs.existsSync(cfg.EMULATOR_FILE)) return null;
   const std = ['handset-base', 'handset-3g3c'].map(readAvdMeta).find(Boolean);
   if (!std) return null;
   const light = [LIGHT_AVD, 'handset-atd'].map(readAvdMeta).find(Boolean);

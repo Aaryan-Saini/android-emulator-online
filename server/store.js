@@ -310,7 +310,10 @@ async function createFromUpload(req, fileName) {
     log('apps', `uploaded ${meta.name} (${meta.package} ${meta.versionName}) as ${id}`);
     return { app: publicView(meta), ownerKey };
   } catch (e) {
-    fs.rmSync(dir, { recursive: true, force: true });
+    // Windows may still hold the half-written file for a moment: retry, and never hide the real error behind this one.
+    try {
+      fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch {}
     throw e;
   }
 }

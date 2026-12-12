@@ -15,6 +15,13 @@ let proc = null;
 let seq = 0;
 const pending = new Map(); // command number -> resolve
 
+// Everything waiting on the helper fails at once (third argument true: no answer, as opposed to a "no" answer).
+function failAll() {
+  const all = [...pending.values()];
+  pending.clear();
+  for (const done of all) done(false, '', true);
+}
+
 function shell() {
   if (proc) return proc;
   const p = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', '-'], { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] });
@@ -35,8 +42,7 @@ function shell() {
   const gone = () => {
     if (proc !== p) return;
     proc = null;
-    for (const done of pending.values()) done(false);
-    pending.clear();
+    failAll();
   };
   p.on('exit', gone);
   p.on('error', gone);
@@ -57,7 +63,12 @@ function processActions(pid, actions, timeout = 20000) {
       resolve(false);
       // A PowerShell that does not answer in time is stuck (or was never able to start): every later command would
       // wait behind it and time out too. End it, so the next command starts a fresh one.
-      if (proc) proc.kill();
+      if (proc) {
+        const p = proc;
+        proc = null; // later commands start a fresh one instead of writing to the dying one
+        failAll();
+        p.kill();
+      }
     }, timeout);
     pending.set(id, (ok) => {
       clearTimeout(timer);
@@ -85,9 +96,10 @@ function processName(pid, timeout = 3000) {
       pending.delete(id);
       resolve(null);
     }, timeout);
-    pending.set(id, (ok, name) => {
+    pending.set(id, (ok, name, noAnswer) => {
       clearTimeout(timer);
-      resolve(ok ? name.trim().toLowerCase() : '');
+      // The helper ending is not "no such process": say it can't be told, so a live emulator is not skipped
+      resolve(noAnswer ? null : ok ? name.trim().toLowerCase() : '');
     });
     try {
       shell().stdin.write(`try { 'done:${id}:ok:' + (Get-Process -Id ${pid} -ErrorAction Stop).ProcessName } catch { 'done:${id}:failed' }\n`);

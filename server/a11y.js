@@ -28,7 +28,12 @@ function apks() {
 }
 
 const available = () => Boolean(cfg.FAST_FILL && apks());
-const xq = (s) => (String(s).includes("'") ? `"${s}"` : `'${s}'`);
+const xq = (s) => {
+  s = String(s);
+  if (!s.includes("'")) return `'${s}'`;
+  if (!s.includes('"')) return `"${s}"`;
+  return `concat(${s.split("'").map((p) => `'${p}'`).join(`, "'", `)})`; // both kinds of quote in one text
+};
 
 class A11y {
   constructor(serial) {
@@ -63,6 +68,9 @@ class A11y {
     this.proc = spawn(cfg.ADB, ['-s', serial, 'shell', `am instrument -w -e disableAnalytics true ${TEST_PKG}/androidx.test.runner.AndroidJUnitRunner`], {
       windowsHide: true,
       stdio: 'ignore',
+    });
+    this.proc.on('error', () => {
+      this.ready = false; // adb could not start: without a listener this would crash the server
     });
     this.proc.on('exit', () => {
       this.ready = false;
@@ -161,13 +169,23 @@ class A11y {
   }
 
   async click(node) {
-    const id = await this.find(this.xpathFor(node));
+    // Two buttons can share a label (a "Login" tab and a "Login" button): prefer the one at the seen position.
+    let id = null;
+    if (!(node.nativeEditable !== false && node.editable && node.ei) && node.label && node.clickable && !node.customInput && node.bounds) {
+      id = await this.find(`(//*[(@content-desc=${xq(node.label)} or @text=${xq(node.label)}) and @clickable='true' and @bounds=${xq(node.bounds)}])[1]`).catch(() => null);
+    }
+    if (!id) id = await this.find(this.xpathFor(node));
     if (!id) throw new Error('button not found');
     await this.call('POST', `/element/${id}/click`, {}, 10000);
   }
 
   // Whether a text field has focus and what it holds right now. Password fields read as one dot per
   // character, so their length can be checked.
+  // Puts text on the phone's clipboard: the way to enter letters `input text` cannot type (accents, emoji, other scripts).
+  async setClipboard(text) {
+    await this.call('POST', '/appium/device/set_clipboard', { content: Buffer.from(String(text), 'utf8').toString('base64'), contentType: 'plaintext' }, 8000);
+  }
+
   async fieldState(node) {
     const id = await this.find(this.xpathFor(node));
     if (!id) throw new Error('field not found');

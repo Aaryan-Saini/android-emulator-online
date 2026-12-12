@@ -574,11 +574,12 @@ const Handset = (() => {
       if (!im) return null;
       g.drawImage(im, 0, 0, N, N);
     } else {
-      if (ic.bg.url) {
-        const im = await loadImage(ic.bg.url);
+      const bgi = ic.bg || {};
+      if (bgi.url) {
+        const im = await loadImage(bgi.url);
         if (im) g.drawImage(im, -N * 0.25, -N * 0.25, N * 1.5, N * 1.5);
-      } else if (ic.bg.color) {
-        g.fillStyle = ic.bg.color;
+      } else if (bgi.color) {
+        g.fillStyle = bgi.color;
         g.fillRect(0, 0, N, N);
       }
       const fg = ic.fg && ic.fg.url ? await loadImage(ic.fg.url) : null;
