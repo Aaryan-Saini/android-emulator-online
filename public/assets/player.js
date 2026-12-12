@@ -1181,6 +1181,32 @@
     connect();
     toast('Refreshing the screen…', 1800);
   });
+  // Android blacks out screens an app marks as secure (sign-in, PIN and OTP screens) in a screenshot, while the live
+  // picture shows them (see vendor/scrcpy-server-v5.0.1-secure). So when the phone hands back an all-black picture and
+  // the live picture is not black, the live picture is saved instead (at the size it is streamed in).
+  const darkness = (src, w, h) => {
+    const c = document.createElement('canvas');
+    c.width = 24;
+    c.height = 48;
+    const g = c.getContext('2d', { willReadFrequently: true });
+    g.drawImage(src, 0, 0, w, h, 0, 0, c.width, c.height);
+    const px = g.getImageData(0, 0, c.width, c.height).data;
+    let max = 0;
+    for (let i = 0; i < px.length; i += 4) max = Math.max(max, px[i], px[i + 1], px[i + 2]);
+    return max;
+  };
+  async function secureFallback(blob) {
+    try {
+      if (!canvas.width || !canvas.height) return blob;
+      const bmp = await createImageBitmap(blob);
+      const shotIsBlack = darkness(bmp, bmp.width, bmp.height) < 12;
+      bmp.close();
+      if (!shotIsBlack || darkness(canvas, canvas.width, canvas.height) < 12) return blob;
+      return (await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'))) || blob;
+    } catch {
+      return blob;
+    }
+  }
   // A screenshot is saved as a file and copied to the clipboard, ready to paste into a chat or a bug report.
   $('shotBtn').addEventListener('click', async () => {
     if (!live()) return;
@@ -1188,7 +1214,10 @@
       if (!r.ok) throw new Error('no screenshot');
       return r;
     });
-    const blobP = resP.then((r) => r.clone().blob()).then((b) => (b.type === 'image/png' ? b : new Blob([b], { type: 'image/png' })));
+    const blobP = resP
+      .then((r) => r.clone().blob())
+      .then((b) => (b.type === 'image/png' ? b : new Blob([b], { type: 'image/png' })))
+      .then(secureFallback);
     // Handed to the clipboard right away, still inside the click (browsers only allow writing during one), with the
     // picture following when it arrives.
     let copiedP = Promise.resolve(false);
