@@ -102,6 +102,10 @@ class ScrcpyStream extends EventEmitter {
           sock.pause(); // keep whatever follows until the listeners below are attached
           this.video = sock;
           this.buf = first.subarray(1);
+          // Started: the server deletes its own file from the phone now (cleanup=true; seen 2026-12-14: no jar on
+          // phones with a live stream). The next start must push it again. Believing it was still there made every
+          // restart (after a wake-up, a resize, a reconnect) fail first ("Aborted"): up to 35 s of frozen picture.
+          if (this.onPushReset) this.onPushReset();
           break;
         }
         sock.destroy();

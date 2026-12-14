@@ -1231,8 +1231,10 @@ class SessionManager {
       // session to a fresh phone, which is better than ending it here.
       if (session.streamRetries++ < 10) {
         log('session', `${session.id.slice(0, 6)} stream closed (${reason}), restarting`);
-        // Skip if the session moved to a fresh phone meanwhile (still installing) or the visitor left.
-        setTimeout(() => session.device && session.client === ws && session.state !== 'installing' && session.state !== 'ended' && this.startStream(session), 1500);
+        // Skip if the session moved to a fresh phone meanwhile (still installing) or the visitor left. The first
+        // retry is quick (the picture is frozen meanwhile); later ones wait longer for a phone that is struggling.
+        const wait = session.streamRetries === 1 ? 250 : 1500;
+        setTimeout(() => session.device && session.client === ws && session.state !== 'installing' && session.state !== 'ended' && this.startStream(session), wait);
       } else {
         this.end(session, 'Lost the connection to the phone screen.', true);
       }
