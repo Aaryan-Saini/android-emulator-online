@@ -127,9 +127,18 @@ async function phones() {
 }
 
 function hasSetup() {
+  if (!cfg.SDK || !cfg.ADB || !fs.existsSync(cfg.ADB) || !cfg.EMULATOR || !fs.existsSync(cfg.EMULATOR) || !cfg.AAPT2 || !fs.existsSync(cfg.AAPT2)) return false;
   if (!fs.existsSync(cfg.EMULATOR_FILE)) return false;
+  let meta;
+  try {
+    meta = JSON.parse(fs.readFileSync(cfg.EMULATOR_FILE, 'utf8'));
+  } catch {
+    return false;
+  }
+  const avds = [...new Set([meta.avd, ...Object.values(meta.phones || {})].filter(Boolean))];
+  if (!avds.length) return false;
   const avdHome = process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
-  return fs.existsSync(path.join(avdHome, `${cfg.AVD}.avd`, 'snapshots', cfg.SNAPSHOT));
+  return avds.every((avd) => fs.existsSync(path.join(avdHome, `${avd}.avd`, 'snapshots', cfg.SNAPSHOT)));
 }
 
 function openBrowser(port) {
@@ -168,13 +177,14 @@ async function start() {
     }
     return failed('\nIt is running but does not answer. Open its window to see why, or run "npm run live -- stop" and start it again.');
   }
-  if (!cfg.SDK) {
-    return failed('Android SDK not found. Install Android Studio (with platform-tools, emulator, build-tools and an Android 15 system image) or set ANDROID_HOME, then open this again.');
-  }
   if (!hasSetup()) {
     console.log('First-time setup has not finished yet. Running setup now (once)...');
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'setup.js'), '--no-shortcut'], { cwd: ROOT, stdio: 'inherit' });
     if (r.status !== 0) return failed('\nSetup did not finish. Fix the issue above and open Android Emulator Online again.');
+    cfg.refreshSdk(cfg.findSdk());
+  }
+  if (!cfg.SDK) {
+    return failed('Android SDK not found. Install Android Studio (with platform-tools, emulator, build-tools and an Android 15 system image) or set ANDROID_HOME, then open this again.');
   }
   const port = await pickPort();
   if (!port) return failed(`Ports ${cfg.PORT} to ${cfg.PORT + 99} are all in use by other programs. Close one, or set another PORT.`);
@@ -250,7 +260,7 @@ async function status() {
   console.log(n ? `${n} phone(s) on.` : 'No phones on.');
 }
 
-module.exports = { ours, portFree, runningPort, pickPort, serverProcessRunning }; // for checks; running it does the work below
+module.exports = { ours, portFree, runningPort, pickPort, serverProcessRunning, hasSetup }; // for checks; running it does the work below
 
 if (require.main === module) {
   ({ start, stop, status }[action] || (() => {

@@ -1,5 +1,5 @@
 const net = require('net');
-const { ADB } = require('./config');
+const cfg = require('./config');
 const { run } = require('./util');
 
 // One install at a time per phone. Two side by side on one phone (an app installed in advance and the sign-in
@@ -7,7 +7,7 @@ const { run } = require('./util');
 const installQueue = new Map(); // serial -> promise of the install running last
 
 function adb(serial, args, opts) {
-  const call = () => run(ADB, serial ? ['-s', serial, ...args] : args, opts);
+  const call = () => run(cfg.ADB, serial ? ['-s', serial, ...args] : args, opts);
   if (!serial || !/^install(-multiple)?$/.test(args[0])) return call();
   const before = installQueue.get(serial) || Promise.resolve();
   const mine = before.catch(() => {}).then(call);

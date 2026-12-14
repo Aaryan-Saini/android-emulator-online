@@ -12,10 +12,13 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
+const { Readable } = require('stream');
+const { pipeline } = require('stream/promises');
 process.env.HANDSET_ALLOW_NO_SDK = '1';
 const cfg = require('../server/config');
 const { adb, shell } = require('../server/adb');
 const { run, sleep } = require('../server/util');
+const { Zip } = require('../server/zip');
 const a11y = require('../server/a11y');
 const { ZRAM_SETUP_CMD, stripExtrasCmd, pushTestMedia } = require('../server/pool');
 
@@ -56,41 +59,159 @@ const noSwitch = args.includes('--no-switch');
 // one, so the Phone menu offers both, as on a full setup. Its image is downloaded with sdkmanager if missing. Never
 // fails the setup: without it, the Standard phone works as before.
 const LIGHT_AVD = 'handset-light';
-function findSdkManager() {
+const CMDLINE_URLS = {
+  win32: 'https://dl.google.com/android/repository/commandlinetools-win_latest.zip',
+  darwin_arm64: 'https://dl.google.com/android/repository/commandlinetools-mac_arm64_latest.zip',
+  darwin_x64: 'https://dl.google.com/android/repository/commandlinetools-mac_x86_64_latest.zip',
+  linux: 'https://dl.google.com/android/repository/commandlinetools-linux_latest.zip',
+};
+const explicitSdk = process.env.ANDROID_SDK || process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT;
+let sdkRoot = explicitSdk || cfg.SDK || cfg.findSdk({ allowPartial: true }) || cfg.defaultSdkDir();
+
+function withSdkJavaEnv(baseEnv = process.env) {
+  const env = { ...baseEnv, ANDROID_HOME: sdkRoot, ANDROID_SDK_ROOT: sdkRoot };
+  if (env.JAVA_HOME && fs.existsSync(env.JAVA_HOME)) return env;
+  const javaBin = process.platform === 'win32' ? 'java.exe' : 'java';
+  const onPath = (env.PATH || '').split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, javaBin)));
+  if (onPath) return env;
+  const jbrs = [
+    process.platform === 'win32' && path.join(env.ProgramFiles || 'C:\\Program Files', 'Android', 'Android Studio', 'jbr'),
+    process.platform === 'darwin' && '/Applications/Android Studio.app/Contents/jbr/Contents/Home',
+    process.platform === 'linux' && '/opt/android-studio/jbr',
+    process.platform === 'linux' && path.join(os.homedir(), 'android-studio', 'jbr'),
+  ].filter(Boolean);
+  const found = jbrs.find((p) => fs.existsSync(path.join(p, 'bin', javaBin)));
+  if (found) env.JAVA_HOME = found;
+  return env;
+}
+
+function findSdkManager(root = sdkRoot) {
   const name = process.platform === 'win32' ? 'sdkmanager.bat' : 'sdkmanager';
-  const tools = path.join(cfg.SDK || '', 'cmdline-tools');
-  const dirs = fs.existsSync(tools) ? ['latest', ...fs.readdirSync(tools).filter((d) => d !== 'latest')] : [];
-  const found = [...dirs.map((d) => path.join(tools, d, 'bin', name)), path.join(cfg.SDK || '', 'tools', 'bin', name)].find((p) => fs.existsSync(p));
+  const tools = path.join(root || '', 'cmdline-tools');
+  const dirs = fs.existsSync(tools) ? ['latest', ...fs.readdirSync(tools).filter((d) => d !== 'latest' && !d.startsWith('.tmp-'))] : [];
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  const found = [
+    ...dirs.map((d) => path.join(tools, d, 'bin', name)),
+    path.join(root || '', 'tools', 'bin', name),
+    ...pathDirs.map((d) => path.join(d, name)),
+  ].find((p) => fs.existsSync(p));
   return found || null;
 }
+
+async function extractZip(zipFile, destDir) {
+  fs.mkdirSync(destDir, { recursive: true });
+  try {
+    if (process.platform === 'win32') await run('tar.exe', ['-xf', zipFile, '-C', destDir], { timeout: 10 * 60000 });
+    else await run('unzip', ['-oq', zipFile, '-d', destDir], { timeout: 10 * 60000 });
+    return;
+  } catch {}
+  fs.rmSync(destDir, { recursive: true, force: true });
+  fs.mkdirSync(destDir, { recursive: true });
+  const zip = await Zip.open(zipFile);
+  try {
+    for (const [entryName] of zip.entries) {
+      if (entryName.endsWith('/')) continue;
+      const target = path.resolve(destDir, entryName);
+      if (!target.startsWith(destDir + path.sep)) continue;
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      await zip.extract(entryName, target);
+    }
+  } finally {
+    await zip.close();
+  }
+}
+
+async function downloadCmdlineTools(root = sdkRoot) {
+  const key = process.platform === 'darwin' ? `darwin_${process.arch === 'arm64' ? 'arm64' : 'x64'}` : process.platform;
+  const url = CMDLINE_URLS[key] || CMDLINE_URLS.linux;
+  const tmpZip = path.join(os.tmpdir(), `handset-cmdline-tools-${process.pid}.zip`);
+  const cmdlineParent = path.join(root, 'cmdline-tools');
+  const tmpExtract = path.join(cmdlineParent, `.tmp-${process.pid}`);
+  const latestDir = path.join(cmdlineParent, 'latest');
+  console.log('Downloading Android SDK command-line tools (once)...');
+  try {
+    const res = await fetch(url, { redirect: 'follow' });
+    if (!res.ok || !res.body) throw new Error(`HTTP ${res.status} while downloading ${url}`);
+    const total = Number(res.headers.get('content-length')) || 0;
+    let downloaded = 0;
+    let lastReport = 0;
+    const body = Readable.fromWeb(res.body);
+    body.on('data', (chunk) => {
+      downloaded += chunk.length;
+      if (downloaded - lastReport >= 25 * 1024 * 1024) {
+        lastReport = downloaded;
+        const mb = (downloaded / (1024 * 1024)).toFixed(0);
+        console.log(`  downloaded ${mb} MB${total ? ` / ${(total / (1024 * 1024)).toFixed(0)} MB` : ''}...`);
+      }
+    });
+    await pipeline(body, fs.createWriteStream(tmpZip));
+    fs.rmSync(tmpExtract, { recursive: true, force: true });
+    await extractZip(tmpZip, tmpExtract);
+    const extracted = fs.existsSync(path.join(tmpExtract, 'cmdline-tools', 'bin'))
+      ? path.join(tmpExtract, 'cmdline-tools')
+      : tmpExtract;
+    fs.rmSync(latestDir, { recursive: true, force: true });
+    fs.renameSync(extracted, latestDir);
+    if (process.platform !== 'win32') {
+      const binDir = path.join(latestDir, 'bin');
+      if (fs.existsSync(binDir)) {
+        for (const f of fs.readdirSync(binDir)) {
+          try { fs.chmodSync(path.join(binDir, f), 0o755); } catch {}
+        }
+      }
+    }
+  } finally {
+    fs.rmSync(tmpZip, { force: true });
+    fs.rmSync(tmpExtract, { recursive: true, force: true });
+  }
+}
+
+async function ensureSdkManager(root = sdkRoot) {
+  let tool = findSdkManager(root);
+  if (tool) return tool;
+  fs.mkdirSync(root, { recursive: true });
+  await downloadCmdlineTools(root);
+  tool = findSdkManager(root);
+  if (!tool) throw new Error(`sdkmanager was not found after installing command-line tools into ${root}.`);
+  return tool;
+}
+
 function sdkInstall(tool, pkg) {
   return new Promise((resolve) => {
+    const env = withSdkJavaEnv(process.env);
     const p = tool.toLowerCase().endsWith('.bat')
-      ? spawn('cmd.exe', ['/d', '/s', '/c', `""${tool}" --sdk_root="${cfg.SDK}" "${pkg}""`], { stdio: ['pipe', 'inherit', 'inherit'], windowsVerbatimArguments: true })
-      : spawn(tool, [`--sdk_root=${cfg.SDK}`, pkg], { stdio: ['pipe', 'inherit', 'inherit'] });
+      ? spawn('cmd.exe', ['/d', '/s', '/c', `""${tool}" --sdk_root="${sdkRoot}" "${pkg}""`], { stdio: ['pipe', 'inherit', 'inherit'], windowsVerbatimArguments: true, env })
+      : spawn(tool, [`--sdk_root=${sdkRoot}`, pkg], { stdio: ['pipe', 'inherit', 'inherit'], env });
     p.stdin.on('error', () => {}); // the tool may exit before the next answer is written
-    const yes = setInterval(() => {
+    const accept = () => {
       try {
         p.stdin.write('y' + String.fromCharCode(10)); // accept the SDK licence if it asks
       } catch {}
-    }, 1000);
+    };
+    accept();
+    const yes = setInterval(accept, 500);
     p.on('exit', (code) => (clearInterval(yes), resolve(code === 0)));
     p.on('error', () => (clearInterval(yes), resolve(false)));
   });
 }
+
 async function addLightPhone() {
   if (args.includes('--no-light') || noSwitch || AS_KIND || process.env.CI) return;
   let current = {};
   try {
     current = JSON.parse(fs.readFileSync(cfg.EMULATOR_FILE, 'utf8'));
   } catch {}
-  if (current.phones && current.phones.light) return; // already there
+  if (current.phones && current.phones.light && fs.existsSync(path.join(AVD_HOME, `${current.phones.light}.avd`, 'snapshots', cfg.SNAPSHOT))) return; // already there
   const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
   const pkg = `system-images;android-35;google_atd;${abi}`;
   const how = `To add it later: sdkmanager "${pkg}", then npm run setup`;
-  if (!fs.existsSync(path.join(cfg.SDK, 'system-images', 'android-35', 'google_atd', abi))) {
-    const tool = findSdkManager();
-    if (!tool) return console.log(`\nLight phone skipped: its Android image is not installed and sdkmanager was not found. ${how}`);
+  if (!fs.existsSync(path.join(cfg.SDK || sdkRoot, 'system-images', 'android-35', 'google_atd', abi, 'system.img'))) {
+    let tool = null;
+    try {
+      tool = await ensureSdkManager(sdkRoot);
+    } catch (e) {
+      return console.log(`\nLight phone skipped: ${e.message}. ${how}`);
+    }
     console.log("\nDownloading the Light phone's Android image (about 1 GB, once)...");
     if (!(await sdkInstall(tool, pkg))) return console.log(`Light phone skipped: the download did not finish. ${how}`);
   }
@@ -109,7 +230,10 @@ async function addLightPhone() {
   }
   console.log('\nBuilding the Light phone (less memory, opens apps faster)...');
   const code = await new Promise((resolve) => {
-    const p = spawn(process.execPath, [__filename, `--tag=${tag}`, '--ram=2048', `--avd=${LIGHT_AVD}`, '--as=light', '--no-switch', '--no-shortcut', '--no-light'], { stdio: 'inherit' });
+    const p = spawn(process.execPath, [__filename, `--tag=${tag}`, '--ram=2048', `--avd=${LIGHT_AVD}`, '--as=light', '--no-switch', '--no-shortcut', '--no-light', '--force'], {
+      stdio: 'inherit',
+      env: withSdkJavaEnv(process.env),
+    });
     p.on('exit', resolve);
     p.on('error', () => resolve(1));
   });
@@ -142,6 +266,7 @@ function readAvdMeta(name) {
     const gpu = ini['hw.gpu.mode'] || 'swiftshader_indirect';
     return {
       name,
+      tag: ini['tag.id'] || '',
       gpu,
       window: gpu === 'host' ? 'hidden' : 'none',
       features: gpu === 'host' ? '-Vulkan' : '',
@@ -158,7 +283,7 @@ function readAvdMeta(name) {
 
 function adoptExistingAvds() {
   if (force || gpuArg || AS_KIND || args.some((a) => a.startsWith('--avd=')) || fs.existsSync(cfg.EMULATOR_FILE)) return null;
-  const std = ['handset-base', 'handset-3g3c'].map(readAvdMeta).find(Boolean);
+  const std = ['handset-base', 'handset-3g3c'].map(readAvdMeta).find((m) => m && m.tag === 'google_apis');
   if (!std) return null;
   const light = [LIGHT_AVD, 'handset-atd'].map(readAvdMeta).find(Boolean);
   const next = { avd: std.name, gpu: std.gpu, window: std.window, features: std.features, lcd: std.lcd };
@@ -171,9 +296,11 @@ function adoptExistingAvds() {
 const screenArg = (args.find((a) => a.startsWith('--screen=')) || '').slice(9).match(/^(\d+)x(\d+)@(\d+)$/);
 if (screenArg) for (const m of Object.values(MODES)) m.lcd = { w: Number(screenArg[1]), h: Number(screenArg[2]), dpi: Number(screenArg[3]) };
 
-function pickSystemImage() {
+function pickSystemImage({ exact = false } = {}) {
   const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
-  const root = path.join(cfg.SDK, 'system-images');
+  const sdk = cfg.SDK || sdkRoot;
+  if (!sdk) return null;
+  const root = path.join(sdk, 'system-images');
   if (!fs.existsSync(root)) return null;
   const found = [];
   for (const api of fs.readdirSync(root)) {
@@ -183,11 +310,17 @@ function pickSystemImage() {
       if (fs.existsSync(path.join(root, api, tag, abi, 'system.img'))) found.push({ api, level, tag, abi });
     }
   }
-  const rank = (t) => (t === 'google_apis' ? 3 : t === 'google_apis_playstore' ? 2 : t === 'default' ? 1 : 0);
-  found.sort((a, b) => b.level - a.level || rank(b.tag) - rank(a.tag));
-  // --api=<level>: a specific Android version (e.g. 34 for Android 14); default: the newest.
-  // --tag=<image type>: e.g. google_atd, Google's slim test image (no status bar, navigation bar or bundled apps).
-  return found.find((f) => f.level >= 30 && (IMAGE_TAG ? f.tag === IMAGE_TAG : rank(f.tag) > 0) && (!API_LEVEL || f.level === API_LEVEL)) || null;
+  // Standard builds require google_apis (rootable userdebug, matches Light phone API 35 for ARM translation);
+  // non-rootable Play Store or default images are never picked automatically unless asked via --tag=.
+  const apiPref = (level) => (level === 35 ? 1000 : level);
+  found.sort((a, b) => apiPref(b.level) - apiPref(a.level) || b.level - a.level);
+  return found.find((f) => {
+    if (f.level < 30) return false;
+    if (IMAGE_TAG) return f.tag === IMAGE_TAG && (!API_LEVEL || f.level === API_LEVEL);
+    if (f.tag !== 'google_apis') return false;
+    if (exact) return f.level === (API_LEVEL || 35);
+    return !API_LEVEL || f.level === API_LEVEL;
+  }) || null;
 }
 
 function writeAvd(img, mode) {
@@ -252,7 +385,10 @@ function imageFromConfig() {
       fs.readFileSync(path.join(avdDir, 'config.ini'), 'utf8').split(/\r?\n/).filter((l) => l.includes('=')).map((l) => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]),
     );
     const parts = ini['image.sysdir.1'].split(/[\\/]/).filter(Boolean);
-    return { api: parts[1], tag: parts[2], abi: parts[3] };
+    const img = { api: parts[1], tag: parts[2], abi: parts[3] };
+    if (!img.api || !img.tag || !img.abi || !cfg.SDK) return null;
+    if (!fs.existsSync(path.join(cfg.SDK, 'system-images', img.api, img.tag, img.abi, 'system.img'))) return null;
+    return img;
   } catch {
     return null;
   }
@@ -260,8 +396,20 @@ function imageFromConfig() {
 
 // Images made by scripts/light-arm.js: the Light phone with ARM translation (see armFromData).
 let armImage = false;
+let activeResult = null;
+
+async function stopPortEmulator(port = PORT) {
+  if (cfg.ADB && fs.existsSync(cfg.ADB)) await adb(`emulator-${port}`, ['emu', 'kill'], { timeout: 10000 }).catch(() => {});
+  if (process.platform === 'win32') {
+    const ps = `Get-CimInstance Win32_Process -Filter "Name like 'emulator%' or Name like 'qemu-system%'" | Where-Object { $_.CommandLine -match '-port\\s+"?${port}(\\D|$)' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+    await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 20000 }).catch(() => {});
+  } else {
+    await run('pkill', ['-f', `-port ${port}`], { timeout: 5000 }).catch(() => {});
+  }
+}
 
 async function bootOnce(mode) {
+  await stopPortEmulator(PORT);
   const display = cfg.emulatorDisplayArgs(mode);
   console.log(`Cold-booting with ${mode.gpu} graphics. The first boot takes a few minutes…`);
   const proc = spawn(cfg.EMULATOR, ['-avd', AVD, '-port', String(PORT), '-no-snapshot-load', '-no-audio', '-no-boot-anim', ...display], {
@@ -273,6 +421,7 @@ async function bootOnce(mode) {
   proc.stderr.on('data', (d) => (output += d));
   const state = { exited: false };
   proc.on('exit', () => (state.exited = true));
+  activeResult = { proc, state };
   const t0 = Date.now();
   for (;;) {
     if (state.exited) return { ok: false, why: `the emulator crashed (${output.split('\n').filter((l) => /ERROR|FATAL/.test(l)).slice(-2).join(' ') || 'no message'})` };
@@ -297,12 +446,14 @@ async function bootOnce(mode) {
 }
 
 async function kill(result) {
+  if (result === activeResult) activeResult = null;
   await adb(serial, ['emu', 'kill'], { timeout: 15000 }).catch(() => {});
   for (let i = 0; i < 30 && result && result.state && !result.state.exited; i++) await sleep(1000);
   if (result && result.proc && result.state && !result.state.exited) {
     if (process.platform === 'win32') await run('taskkill', ['/PID', String(result.proc.pid), '/T', '/F']).catch(() => {});
     else result.proc.kill('SIGKILL');
   }
+  await stopPortEmulator(PORT);
 }
 
 // The Light phone with ARM translation (scripts/light-arm.js) keeps the translation in an overlay on the system disk's
@@ -418,8 +569,30 @@ function registerKind() {
   console.log(`Listed "${AVD}" as the "${AS_KIND}" phone.`);
 }
 
+async function ensureSdkTools() {
+  fs.mkdirSync(sdkRoot, { recursive: true });
+  process.env.ANDROID_HOME = process.env.ANDROID_HOME || sdkRoot;
+  process.env.ANDROID_SDK_ROOT = process.env.ANDROID_SDK_ROOT || sdkRoot;
+  cfg.refreshSdk(sdkRoot);
+  const qemuExe = process.platform === 'win32' ? 'qemu-img.exe' : 'qemu-img';
+  const missing = [];
+  if (!cfg.ADB || !fs.existsSync(cfg.ADB)) missing.push('platform-tools');
+  if (!cfg.EMULATOR || !fs.existsSync(cfg.EMULATOR) || !fs.existsSync(path.join(path.dirname(cfg.EMULATOR), qemuExe))) missing.push('emulator');
+  if (!cfg.AAPT2 || !fs.existsSync(cfg.AAPT2)) missing.push('build-tools;35.0.0');
+  if (missing.length) {
+    const tool = await ensureSdkManager(sdkRoot);
+    console.log(`Downloading missing Android SDK tools (${missing.join(', ')})...`);
+    for (const pkg of missing) {
+      if (!(await sdkInstall(tool, pkg))) {
+        throw new Error(`Could not install required Android SDK package "${pkg}".`);
+      }
+    }
+    cfg.refreshSdk(sdkRoot);
+  }
+}
+
 async function main() {
-  if (!cfg.SDK) throw new Error('Android SDK not found. Set ANDROID_HOME or install it via Android Studio.');
+  await ensureSdkTools();
   console.log(`Android SDK: ${cfg.SDK}`);
   for (const [name, p] of [['adb', cfg.ADB], ['emulator', cfg.EMULATOR], ['aapt2', cfg.AAPT2], ['scrcpy-server', cfg.SCRCPY_SERVER]]) {
     if (!p || !fs.existsSync(p)) throw new Error(`${name} not found${p ? ` at ${p}` : ''}. Install it with the Android SDK Manager.`);
@@ -435,7 +608,9 @@ async function main() {
   }
 
   const hasSnapshot = fs.existsSync(path.join(avdDir, 'snapshots', cfg.SNAPSHOT));
-  if (hasSnapshot && fs.existsSync(cfg.EMULATOR_FILE) && !force) {
+  const existingImg = imageFromConfig();
+  const badDefaultImage = !AS_KIND && !IMAGE_TAG && !API_LEVEL && existingImg && existingImg.tag !== 'google_apis';
+  if (hasSnapshot && fs.existsSync(cfg.EMULATOR_FILE) && !force && !badDefaultImage) {
     console.log(`Emulator profile "${AVD}" with snapshot "${cfg.SNAPSHOT}" already exists. Use --force to rebuild it.`);
     if (AS_KIND) registerKind(); // built earlier but not listed yet
     else if (!noSwitch) {
@@ -444,15 +619,27 @@ async function main() {
     }
     return;
   }
-  let img = imageFromConfig() || pickSystemImage();
+  if (badDefaultImage && hasSnapshot) {
+    console.log(`Existing profile "${AVD}" uses "${existingImg.api}/${existingImg.tag}" (cannot run adb root). Rebuilding on Android 15 Google APIs...`);
+  }
+  const reuseConfig = !force && !badDefaultImage && existingImg
+    && (!IMAGE_TAG || existingImg.tag === IMAGE_TAG)
+    && (!API_LEVEL || existingImg.api === `android-${API_LEVEL}`);
+  let img = (reuseConfig ? existingImg : null) || pickSystemImage({ exact: !API_LEVEL && !IMAGE_TAG });
   if (!img) {
     const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
-    const pkg = `system-images;android-35;google_apis;${abi}`;
-    const tool = findSdkManager();
-    if (tool) {
-      console.log('Downloading the Android 15 system image (once)…');
-      if (await sdkInstall(tool, pkg)) img = pickSystemImage();
+    const pkg = `system-images;android-${API_LEVEL || 35};${IMAGE_TAG || 'google_apis'};${abi}`;
+    let tool = null;
+    try {
+      tool = await ensureSdkManager(sdkRoot);
+    } catch (e) {
+      console.warn(`Could not get sdkmanager (${e.message}).`);
     }
+    if (tool) {
+      console.log(`Downloading the Android ${API_LEVEL ? `API ${API_LEVEL}` : '15'} system image (${IMAGE_TAG || 'google_apis'}) (once)…`);
+      if (await sdkInstall(tool, pkg)) img = pickSystemImage({ exact: !API_LEVEL && !IMAGE_TAG }) || pickSystemImage();
+    }
+    if (!img && !API_LEVEL && !IMAGE_TAG) img = pickSystemImage();
     if (!img) throw new Error(`No suitable system image found (API 30+, Google APIs). Install one, e.g.:\n  sdkmanager "${pkg}"`);
   }
   console.log(`System image: ${img.api}/${img.tag}/${img.abi}`);
@@ -531,7 +718,20 @@ async function main() {
   console.log('Start it any time with the desktop shortcut, or: npm run live');
 }
 
-main().catch((e) => {
-  console.error(`\nSetup failed: ${e.message}`);
-  adb(serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {}).finally(() => process.exit(1));
-});
+let cleaning = false;
+if (require.main === module) {
+  for (const sig of ['SIGINT', 'SIGTERM']) {
+    process.on(sig, () => {
+      if (cleaning) return;
+      cleaning = true;
+      kill(activeResult).catch(() => {}).finally(() => process.exit(1));
+    });
+  }
+
+  main().catch((e) => {
+    console.error(`\nSetup failed: ${e.message}`);
+    kill(activeResult).catch(() => {}).finally(() => process.exit(1));
+  });
+}
+
+module.exports = { pickSystemImage, findSdkManager, extractZip, ensureSdkTools };

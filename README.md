@@ -101,7 +101,7 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 
 ## Quick start
 
-You need Node.js 18+, the Android SDK and hardware virtualization. [Full requirements](#requirements).
+You need Node.js 18+ and hardware virtualization — `npm run setup` downloads any missing Android SDK tools and Android 15 images automatically. [Full requirements](#requirements).
 
 ```bash
 git clone https://github.com/Aaryan-Saini/android-emulator-online.git
@@ -133,7 +133,7 @@ Each person who clones this runs their own copy. Uploaded apps, saved accounts a
 | Browser | A current Chrome, Edge, Firefox or Safari | Chrome or Edge |
 
 - **Virtualization** must be switched on. Windows: enable it in the BIOS, then *Windows Features → Windows Hypervisor Platform*. Linux: KVM (`/dev/kvm`). macOS: nothing to do.
-- **Android SDK** with platform-tools, the emulator, build-tools and an Android 15 *Google APIs* image. The easiest way is [Android Studio](https://developer.android.com/studio) → *Settings → Android SDK*, or with the command-line tools:
+- **Android SDK** (`npm run setup` downloads missing command-line tools, `platform-tools`, `emulator`, `build-tools;35.0.0`, and the Android 15 *Google APIs* and *Light* system images into `ANDROID_HOME` or the default SDK folder automatically). Prefer to install them manually via [Android Studio](https://developer.android.com/studio) → *Settings → Android SDK* or `sdkmanager`:
 
   ```bash
   sdkmanager "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"

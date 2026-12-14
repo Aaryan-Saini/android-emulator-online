@@ -23,15 +23,35 @@ const num = (key, fallback) => {
 };
 const bool = (key, fallback) => /^(1|true|yes|on)$/i.test(String(env(key, fallback)));
 
-function findSdk() {
-  const candidates = [
+function defaultSdkDir() {
+  if (process.platform === 'win32') {
+    return process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk') : path.join(os.homedir(), 'AppData', 'Local', 'Android', 'Sdk');
+  }
+  if (process.platform === 'darwin') return path.join(os.homedir(), 'Library', 'Android', 'sdk');
+  return path.join(os.homedir(), 'Android', 'Sdk');
+}
+
+function sdkCandidates() {
+  return [...new Set([
+    process.env.ANDROID_SDK,
     process.env.ANDROID_HOME,
     process.env.ANDROID_SDK_ROOT,
+    defaultSdkDir(),
     process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Android', 'Sdk'),
     path.join(os.homedir(), 'Library', 'Android', 'sdk'),
     path.join(os.homedir(), 'Android', 'Sdk'),
-  ].filter(Boolean);
-  return candidates.find((p) => fs.existsSync(path.join(p, 'platform-tools', exe('adb')))) || null;
+  ].filter(Boolean))];
+}
+
+function findSdk({ allowPartial = false } = {}) {
+  const candidates = sdkCandidates();
+  const full = candidates.find((p) => fs.existsSync(path.join(p, 'platform-tools', exe('adb'))));
+  if (full || !allowPartial) return full || null;
+  const partial = candidates.find((p) =>
+    ['cmdline-tools', 'emulator', 'build-tools', 'system-images', 'platform-tools'].some((sub) => fs.existsSync(path.join(p, sub))),
+  );
+  if (partial) return partial;
+  return process.env.ANDROID_SDK || process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || defaultSdkDir();
 }
 
 function findAapt2(sdk) {
@@ -42,6 +62,15 @@ function findAapt2(sdk) {
     .filter((v) => fs.existsSync(path.join(dir, v, exe('aapt2'))))
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
   return versions.length ? path.join(dir, versions[0], exe('aapt2')) : null;
+}
+
+function resolveSdkPaths(sdk) {
+  return {
+    SDK: sdk || null,
+    ADB: sdk ? path.join(sdk, 'platform-tools', exe('adb')) : null,
+    EMULATOR: sdk ? path.join(sdk, 'emulator', exe('emulator')) : null,
+    AAPT2: sdk ? env('AAPT2', findAapt2(sdk)) : null,
+  };
 }
 
 const SDK = env('ANDROID_SDK', findSdk());
@@ -79,6 +108,12 @@ function emulatorDisplayArgs(mode = emulatorMode) {
   ];
 }
 
+function refreshSdk(sdk = env('ANDROID_SDK', findSdk())) {
+  const paths = resolveSdkPaths(sdk);
+  Object.assign(module.exports, paths);
+  return paths;
+}
+
 module.exports = {
   ROOT,
   DATA,
@@ -90,10 +125,11 @@ module.exports = {
   // Wi-Fi could open it and start phones here. Set HOST=0.0.0.0 to open it to your network on purpose.
   HOST: env('HOST', '127.0.0.1'),
 
-  SDK,
-  ADB: SDK ? path.join(SDK, 'platform-tools', exe('adb')) : null,
-  EMULATOR: SDK ? path.join(SDK, 'emulator', exe('emulator')) : null,
-  AAPT2: SDK ? env('AAPT2', findAapt2(SDK)) : null,
+  ...resolveSdkPaths(SDK),
+  defaultSdkDir,
+  findSdk,
+  resolveSdkPaths,
+  refreshSdk,
 
   // The "-secure" build is scrcpy-server 5.0.1 with one change (vendor/scrcpy-server-v5.0.1-secure.patch): running as
   // root, as it does on these phones, it captures through a secure display, so screens an app marks as secure (login,

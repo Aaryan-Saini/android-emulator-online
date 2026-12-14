@@ -1,14 +1,14 @@
 // Reads app metadata and the launcher icon out of APKs, and unpacks .apks/.xapk bundles.
 const fs = require('fs');
 const path = require('path');
-const { AAPT2 } = require('./config');
+const cfg = require('./config');
 const { run } = require('./util');
 const { Zip } = require('./zip');
 
 async function aapt(args) {
-  if (!AAPT2) throw new Error('aapt2 not found. Install Android SDK build-tools.');
+  if (!cfg.AAPT2) throw new Error('aapt2 not found. Install Android SDK build-tools.');
   try {
-    return (await run(AAPT2, args, { timeout: 120000 })).stdout;
+    return (await run(cfg.AAPT2, args, { timeout: 120000 })).stdout;
   } catch (e) {
     // aapt2 sometimes exits non-zero on odd resources but still prints what we need.
     if (e.stdout && e.stdout.length) return e.stdout;

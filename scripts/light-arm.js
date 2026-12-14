@@ -26,7 +26,7 @@ const BUILD_PORT = 5596; // outside the phones' ports (5620 and up) and setup's 
 const DONOR_PORT = 5594;
 const AVD_HOME = process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
 const imageDir = (tag) => path.join(cfg.SDK || '', 'system-images', API, tag, ABI);
-const QEMU_IMG = path.join(path.dirname(cfg.EMULATOR || ''), process.platform === 'win32' ? 'qemu-img.exe' : 'qemu-img');
+const qemuImg = () => path.join(path.dirname(cfg.EMULATOR || ''), process.platform === 'win32' ? 'qemu-img.exe' : 'qemu-img');
 
 const hasArmImage = () => fs.existsSync(path.join(imageDir(ARM_TAG), MARK)) && fs.existsSync(path.join(imageDir(ARM_TAG), 'system.img'));
 
@@ -52,6 +52,8 @@ async function waitBoot(phone, what, ms = 6 * 60000) {
 }
 
 async function root(phone) {
+  const debuggable = (await shell(phone.serial, 'getprop ro.debuggable', { timeout: 8000 }).catch(() => '')).trim();
+  if (debuggable === '0') throw new Error('Standard phone is a user/Play Store build without adb root (rebuild with: npm run setup -- --force)');
   await adb(phone.serial, ['root'], { timeout: 30000 }).catch(() => {});
   await adb(phone.serial, ['wait-for-device'], { timeout: 60000 }).catch(() => {});
   for (let i = 0; i < 30; i++) {
@@ -190,8 +192,9 @@ async function buildArmImage({ force = false, log = console.log, donor, donorMod
   if (!cfg.SDK || !fs.existsSync(cfg.EMULATOR || '')) throw new Error('Android SDK emulator not found');
   if (!force && hasArmImage()) return true;
   const src = imageDir(SRC_TAG);
+  const qemuImgPath = qemuImg();
   if (!fs.existsSync(path.join(src, 'system.img'))) throw new Error(`the Light phone's Android image is not installed (${path.join('system-images', API, SRC_TAG, ABI)})`);
-  if (!fs.existsSync(QEMU_IMG)) throw new Error(`qemu-img not found next to the emulator (${QEMU_IMG})`);
+  if (!fs.existsSync(qemuImgPath)) throw new Error(`qemu-img not found next to the emulator (${qemuImgPath})`);
 
   const work = fs.mkdtempSync(path.join(os.tmpdir(), 'handset-arm-'));
   const files = path.join(work, 'arm');
@@ -246,7 +249,7 @@ async function buildArmImage({ force = false, log = console.log, donor, donorMod
       if (name === 'system.img') continue;
       fs.cpSync(path.join(src, name), path.join(partial, name), { recursive: true });
     }
-    await run(QEMU_IMG, ['convert', '-O', 'raw', path.join(dir, 'system.img.qcow2'), path.join(partial, 'system.img')], { timeout: 20 * 60000 });
+    await run(qemuImgPath, ['convert', '-O', 'raw', path.join(dir, 'system.img.qcow2'), path.join(partial, 'system.img')], { timeout: 20 * 60000 });
     // Its boot verification data changed (verification is off, so the system could be written): give the emulator
     // the new digest, or the phone never finishes starting.
     require('./vbmeta-digest').fixBootParams(src, partial);
