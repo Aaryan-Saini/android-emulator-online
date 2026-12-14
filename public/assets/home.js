@@ -79,12 +79,15 @@
     }
     renderLibrary();
     renderPool();
+    inUse.refresh();
   });
   addEventListener('storage', (e) => {
     if (e.key === 'handset.apps' || e.key === 'handset.dismissed' || e.key === null) renderLibrary();
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) renderLibrary();
+    if (document.hidden) return;
+    renderLibrary();
+    renderPool();
   });
 
   fileInput.addEventListener('change', () => {
@@ -136,33 +139,47 @@
     }
     Handset.renderLibrary(apps, $('apps'), $('library'));
 
-    const withShot = apps.find((a) => a.screenshot);
-    // The background takes on the colour of the app shown on the phone (else the most recent one).
-    Handset.appColour(withShot || apps[0]).then((c) => Handset.tint(c)).catch(() => {});
-    if (withShot) {
+    // The hero is always an upright phone: it shows the newest phone-shaped upright screenshot (tablet and landscape
+    // ones are skipped), else the default picture.
+    const shots = apps.filter((a) => a.screenshot).slice(0, 6);
+    const load = (a) => new Promise((ok) => {
       const img = new Image();
-      img.onload = () => {
-        $('heroShot').src = img.src;
-        $('heroShot').alt = `${withShot.name} running on Android Emulator Online`;
-      };
-      img.src = withShot.screenshot;
+      img.onload = () => ok({ a, img });
+      img.onerror = () => ok(null);
+      img.src = a.screenshot;
+    });
+    const loaded = (await Promise.all(shots.map(load))).filter(Boolean);
+    if (seq !== libSeq) return;
+    const phoneShaped = ({ img }) => img.naturalHeight > img.naturalWidth && img.naturalWidth / img.naturalHeight < 0.55;
+    const pick = loaded.find(phoneShaped);
+    // The background takes on the colour of the app shown on the phone (else the most recent one).
+    Handset.appColour(pick ? pick.a : apps[0]).then((c) => Handset.tint(c)).catch(() => {});
+    if (pick) {
+      $('heroShot').src = pick.img.src;
+      $('heroShot').alt = `${pick.a.name} running on Android Emulator Online`;
     }
   }
 
+  // On this PC the phones in use are a list (Handset.phonesInUse); a visitor on a shared link only sees the count.
+  let listed = 0;
+  let poolStats = null;
+  function renderNote() {
+    const pool = poolStats;
+    $('poolNote').textContent = !pool || listed ? '' : pool.queued ? `${pool.queued} waiting for a phone`
+      : pool.max ? `${Math.max(0, pool.max - pool.busy)} of ${pool.max} phones free`
+      : pool.busy ? `${pool.busy} phone${pool.busy === 1 ? '' : 's'} in use` : ''; // no fixed limit: as many as memory allows
+  }
+  const inUse = Handset.phonesInUse({ onChange: (n) => ((listed = n), renderNote()) });
   async function renderPool() {
     try {
-      const { pool } = await api('/api/status');
-      const inUse = `${pool.busy} phone${pool.busy === 1 ? '' : 's'} in use`;
-      $('poolNote').textContent = pool.queued ? `${pool.queued} waiting for a phone`
-        : pool.max ? `${Math.max(0, pool.max - pool.busy)} of ${pool.max} phones free`
-        : pool.busy ? inUse : ''; // no fixed limit: as many as memory allows
-
+      ({ pool: poolStats } = await api('/api/status'));
     } catch {
-      $('poolNote').textContent = '';
+      poolStats = null;
     }
+    renderNote();
   }
 
   renderLibrary();
   renderPool();
-  setInterval(renderPool, 10000);
+  setInterval(() => document.hidden || renderPool(), 10000);
 })();

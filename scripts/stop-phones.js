@@ -45,4 +45,5 @@ const { adb } = require('../server/adb');
     for (const suffix of ['', '.bak', '.tmp']) fs.rmSync(path.join(cfg.DATA, name + suffix), { force: true });
   }
   console.log(ours.length ? `Stopped ${ours.length} phone(s).` : 'No Android Emulator Online phones were running.');
+  process.exit(0); // the kill helper (winctl's PowerShell) would keep this script open for minutes
 })();

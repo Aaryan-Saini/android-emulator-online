@@ -105,7 +105,6 @@ module.exports = {
   // The default kind's profile; spare phones are always of this kind.
   AVD: PHONES[DEFAULT_PHONE],
   PHONES,
-  DEFAULT_PHONE,
   phoneKind,
   avdFor: (kind) => PHONES[phoneKind(kind)],
   SNAPSHOT: env('HANDSET_SNAPSHOT', 'handset_clean'),

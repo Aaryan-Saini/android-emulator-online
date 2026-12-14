@@ -1,6 +1,6 @@
 /* The phone is the brightest thing on the page; one accent colour means "live / go" and is used for nothing else.
    Hairlines instead of cards. Motion only answers what you do, plus the phone moving from page to page. Light and
-   dark versions of each palette (see "colours" below). The previous design is kept in design-backups/. */
+   dark versions (see "colours" below). */
 
 @font-face {
   font-family: 'Bricolage Grotesque';
@@ -18,9 +18,8 @@
 }
 
 /* ---------- colours ----------
-   Structure (lines, shadows, motion) is shared; each palette sets its own surfaces, text and one accent, in a dark
-   and a light version. Ember is the default; ?palette=cobalt | tide | volt | ember on any page switches (and is
-   remembered in this browser). */
+   Structure (lines, shadows, motion) is shared; the surfaces, text and one accent come in a dark and a light version
+   (Ember: warm charcoal / warm paper, tangerine accent). */
 :root {
   color-scheme: dark;
   --line: rgba(255, 255, 255, 0.075);
@@ -72,7 +71,6 @@
   --glow-b: rgba(255, 106, 43, 0.2);
   --glow-c: rgba(84, 98, 255, 0.16);
   --grain: 0.55;
-  --grid-line: rgba(255, 255, 255, 0.032);
 }
 :root[data-theme='light'] {
   color-scheme: light;
@@ -115,70 +113,9 @@
   --glow-b: rgba(255, 140, 90, 0.36);
   --glow-c: rgba(120, 140, 255, 0.3);
   --grain: 0.28;
-  --grid-line: rgba(20, 16, 12, 0.045);
 }
 
-/* Cobalt: cool graphite and electric blue */
-:root[data-palette='cobalt'] {
-  --night: #0d0f13; --deck: #151820; --deck-2: #1d212b; --deck-3: #272c38;
-  --text: #edf0f6; --text-2: #b2b9c6; --muted: #808999; --muted-2: #6a7180;
-  --signal: #4c7dff; --signal-hi: #6b93ff; --signal-ink: #08122e; --signal-soft: rgba(76, 125, 255, 0.2); --signal-line: #5b88ff; --signal-text: #8eabff;
-  --menu-bg: #171a21; --sheet-bg: #151820; --field-bg: #0b0d11; --drop-bg: rgba(255, 255, 255, 0.02);
-  --spot: rgba(160, 185, 255, 0.05); --floor: rgba(200, 215, 255, 0.07);
-  --tip-bg: #272c38; --tip-text: #edf0f6; --scroll-thumb: #2c313c; --scroll-thumb-hover: #414857; --ink-hover: #ffffff;
-  --glow-a: rgba(40, 70, 200, 0.4); --glow-b: rgba(0, 190, 170, 0.12); --glow-c: rgba(130, 90, 255, 0.16);
-}
-:root[data-palette='cobalt'][data-theme='light'] {
-  --night: #f3f5f8; --deck: #ffffff; --deck-2: #e7ebf1; --deck-3: #ffffff;
-  --text: #0d1220; --text-2: #3b4355; --muted: #5c6577; --muted-2: #7f8798;
-  --signal: #2f62f5; --signal-hi: #4672f7; --signal-ink: #ffffff; --signal-soft: rgba(47, 98, 245, 0.16); --signal-line: #2f62f5; --signal-text: #2152e0;
-  --menu-bg: #ffffff; --sheet-bg: #ffffff; --field-bg: #ffffff; --drop-bg: #ffffff;
-  --spot: rgba(255, 255, 255, 0.9); --floor: rgba(15, 25, 50, 0.16);
-  --tip-bg: #131722; --tip-text: #f3f5f8; --scroll-thumb: #c5cbd6; --scroll-thumb-hover: #a6aebd; --ink-hover: #252b38;
-  --glow-a: rgba(90, 130, 255, 0.42); --glow-b: rgba(0, 190, 170, 0.26); --glow-c: rgba(150, 110, 255, 0.3);
-}
-
-/* Tide: deep navy and coral */
-:root[data-palette='tide'] {
-  --night: #0b1020; --deck: #121a2d; --deck-2: #1a2339; --deck-3: #242e48;
-  --text: #edf1f8; --text-2: #b0bad0; --muted: #7d89a4; --muted-2: #66728c;
-  --signal: #ff7a5c; --signal-hi: #ff9378; --signal-ink: #240b04; --signal-soft: rgba(255, 122, 92, 0.18); --signal-line: #ff7a5c; --signal-text: #ff9c84;
-  --menu-bg: #131b2f; --sheet-bg: #121a2d; --field-bg: #080c18; --drop-bg: rgba(255, 255, 255, 0.025);
-  --spot: rgba(120, 150, 255, 0.07); --floor: rgba(170, 190, 255, 0.08);
-  --tip-bg: #242e48; --tip-text: #edf1f8; --scroll-thumb: #26304a; --scroll-thumb-hover: #36425f; --ink-hover: #ffffff;
-  --glow-a: rgba(56, 70, 190, 0.42); --glow-b: rgba(255, 122, 92, 0.18); --glow-c: rgba(140, 90, 255, 0.16);
-}
-:root[data-palette='tide'][data-theme='light'] {
-  --night: #f2f5fa; --deck: #ffffff; --deck-2: #e5eaf3; --deck-3: #ffffff;
-  --text: #0c1427; --text-2: #39445c; --muted: #5a657d; --muted-2: #7e889d;
-  --signal: #ff6a48; --signal-hi: #ff8165; --signal-ink: #240b04; --signal-soft: rgba(232, 87, 58, 0.16); --signal-line: #e8573a; --signal-text: #c23f24;
-  --menu-bg: #ffffff; --sheet-bg: #ffffff; --field-bg: #ffffff; --drop-bg: #ffffff;
-  --spot: rgba(255, 255, 255, 0.9); --floor: rgba(12, 20, 40, 0.16);
-  --tip-bg: #0f1729; --tip-text: #f2f5fa; --scroll-thumb: #c4cbd9; --scroll-thumb-hover: #a4aec2; --ink-hover: #1d2740;
-  --glow-a: rgba(110, 130, 240, 0.42); --glow-b: rgba(255, 122, 92, 0.32); --glow-c: rgba(160, 120, 255, 0.3);
-}
-
-/* Volt: near-black and lime */
-:root[data-palette='volt'] {
-  --night: #0f100c; --deck: #171813; --deck-2: #20221b; --deck-3: #2a2c24;
-  --text: #f1f3e9; --text-2: #bdc1af; --muted: #8b8f7f; --muted-2: #737766;
-  --signal: #d4ff3a; --signal-hi: #e1ff6e; --signal-ink: #151a00; --signal-soft: rgba(212, 255, 58, 0.15); --signal-line: #d4ff3a; --signal-text: #d4ff3a;
-  --menu-bg: #191a15; --sheet-bg: #171813; --field-bg: #0b0c09; --drop-bg: rgba(255, 255, 255, 0.02);
-  --spot: rgba(230, 255, 160, 0.04); --floor: rgba(230, 255, 170, 0.06);
-  --tip-bg: #2a2c24; --tip-text: #f1f3e9; --scroll-thumb: #31332a; --scroll-thumb-hover: #474a3d; --ink-hover: #ffffff;
-  --glow-a: rgba(40, 90, 60, 0.4); --glow-b: rgba(212, 255, 58, 0.1); --glow-c: rgba(0, 170, 160, 0.14);
-}
-:root[data-palette='volt'][data-theme='light'] {
-  --night: #f2f3ee; --deck: #ffffff; --deck-2: #e6e8df; --deck-3: #ffffff;
-  --text: #13150f; --text-2: #3f4337; --muted: #616558; --muted-2: #868a7b;
-  --signal: #cdf53a; --signal-hi: #d8fa62; --signal-ink: #151a00; --signal-soft: rgba(120, 150, 0, 0.16); --signal-line: #6a8a00; --signal-text: #4f6a00;
-  --menu-bg: #ffffff; --sheet-bg: #ffffff; --field-bg: #ffffff; --drop-bg: #ffffff;
-  --spot: rgba(255, 255, 255, 0.9); --floor: rgba(20, 25, 10, 0.16);
-  --tip-bg: #171813; --tip-text: #f2f3ee; --scroll-thumb: #c9ccbf; --scroll-thumb-hover: #adb1a2; --ink-hover: #2a2c24;
-  --glow-a: rgba(140, 200, 120, 0.42); --glow-b: rgba(190, 230, 40, 0.34); --glow-c: rgba(0, 170, 160, 0.24);
-}
-
-/* The app's own colours (Handset.tint sets --tint-*): they replace the palette's glows in both themes. */
+/* The app's own colours (Handset.tint sets --tint-*): they replace the default glows in both themes. */
 :root[data-app-tint]:not([data-theme='light']) { --glow-a: var(--tint-a-dark); --glow-b: var(--tint-b-dark); --glow-c: var(--tint-c-dark); }
 :root[data-app-tint][data-theme='light'] { --glow-a: var(--tint-a-light); --glow-b: var(--tint-b-light); --glow-c: var(--tint-c-light); }
 
@@ -273,7 +210,7 @@ img { display: block; }
   background: url('/assets/mark-base.svg') center / contain no-repeat;
   transition: transform var(--t2) var(--ease);
 }
-/* the logo's pointer takes the palette's accent */
+/* the logo's pointer takes the accent */
 .wordmark::after {
   content: '';
   position: absolute;
@@ -290,6 +227,31 @@ img { display: block; }
 }
 .wordmark:hover::before, .wordmark:hover::after { transform: rotate(-6deg); }
 .bar-note { color: var(--muted); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.bar-note:empty { display: none; }
+
+/* ---------- home: phones in use, each with × to end it ---------- */
+.in-use-btn { height: 36px; gap: 6px; font-size: 13.5px; font-variant-numeric: tabular-nums; }
+.in-use-btn[aria-expanded='true'] { color: var(--text); }
+.in-use-btn[aria-expanded='true'] .chev { transform: rotate(180deg); }
+.in-use-menu { width: 350px; padding: 6px; }
+.in-use-row { display: flex; align-items: center; gap: 12px; padding: 8px 6px 8px 10px; border-radius: 10px; transition: background-color var(--t1) var(--ease); }
+.in-use-row:hover { background: var(--deck-2); }
+.in-use-row + .in-use-row { box-shadow: 0 -1px 0 var(--line); }
+.in-use-row:hover + .in-use-row, .in-use-row + .in-use-row:hover { box-shadow: none; }
+.in-use-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; color: var(--text); text-decoration: none; }
+.in-use-text { min-width: 0; display: grid; gap: 2px; }
+.in-use-name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.in-use-text strong { font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.in-use-tag { flex: none; padding: 2px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 600; line-height: 1.3; color: var(--signal-text); background: var(--signal-soft); }
+body.compact .in-use { display: none; }
+.in-use-text span { font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+.icon.in-use-phone { display: grid; place-items: center; background: var(--deck-2); color: var(--muted); }
+.in-use-phone svg { position: static; width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+.in-use-end { flex: none; width: 32px; height: 32px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; transition: background-color var(--t1) var(--ease), color var(--t1) var(--ease); }
+.in-use-end svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.in-use-end:hover { color: var(--danger); background: color-mix(in srgb, var(--danger) 10%, transparent); }
+.in-use-end:focus-visible { outline: 2px solid var(--signal-line); outline-offset: 1px; }
+.in-use-end:disabled { opacity: 0.4; cursor: progress; }
 
 /* ---------- buttons ---------- */
 .btn {
@@ -386,6 +348,9 @@ html.theme-vt::view-transition-old(root), html.theme-vt::view-transition-new(roo
   background: #000;
 }
 .screen img, .screen canvas { width: 100%; height: 100%; display: block; }
+/* The frame takes a newly picked screen shape before the video does: until then the old picture sits inside it
+   at its own proportions instead of being stretched (player.js expectShape). */
+.screen canvas { object-fit: contain; }
 
 /* The phone carries over from page to page (home → phone page → another app) instead of reloading in place. */
 @view-transition { navigation: auto; }

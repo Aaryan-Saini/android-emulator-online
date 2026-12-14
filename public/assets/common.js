@@ -61,11 +61,6 @@ addEventListener('pagereveal', (e) => {
   addEventListener('storage', (e) => {
     if (e.key === KEY) apply(e.newValue || system());
     if (e.key === null) apply(system()); // storage cleared in another tab
-    if (e.key === 'handset.palette' || e.key === null) {
-      if (e.newValue && e.newValue !== 'ember' && ['cobalt', 'tide', 'volt'].includes(e.newValue)) root.dataset.palette = e.newValue;
-      else delete root.dataset.palette;
-      apply(root.dataset.theme);
-    }
   });
   document.addEventListener('click', (e) => {
     const btn = e.target.closest && e.target.closest('#themeBtn');
@@ -688,5 +683,116 @@ const Handset = (() => {
     writeJson(TINT_KEY, store);
   }
 
-  return { library, el, icon, bytes, ago, toast, api, copy, loadLibrary, renderLibrary, appColour, tint };
+  // ---------- phones in use (this PC only) ----------
+  // A header button "N phones in use" (home page and phone page) that opens every session running on this PC, the
+  // one this page shows marked Current and listed first. × ends that session and shuts its phone down; a phone left
+  // busy with no session is listed too. A visitor on a shared link gets 403 from /api/phones: nothing is shown.
+  // opts.current(): this page's session id, if any. opts.onChange(n): the number listed changed. opts.onCurrentEnded():
+  // the Current session was ended from this list (the server also tells every tab showing it to close, ?close=1).
+  function phonesInUse(opts = {}) {
+    const KIND = { standard: 'Standard', light: 'Light' };
+    const STATE = { waiting: 'waiting for memory', starting: 'starting', booting: 'starting', installing: 'installing the app', launching: 'opening the app', reconnecting: 'reconnecting' };
+    const label = el('span', {});
+    const btn = el('button', { class: 'btn btn-quiet in-use-btn', type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }, label);
+    btn.insertAdjacentHTML('beforeend', '<svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>');
+    const menu = el('div', { class: 'menu in-use-menu', role: 'menu', 'aria-label': 'Phones in use', hidden: true });
+    const box = el('div', { class: 'kind in-use', hidden: true }, btn, menu);
+    const bar = document.querySelector('.bar-actions');
+    if (bar) bar.insertBefore(box, document.getElementById('themeBtn') || bar.firstChild);
+    const ending = new Set(); // ids being ended: kept off the list even if a refresh still has them
+    let shown = -1;
+    let denied = false;
+    let seq = 0;
+
+    const close = () => {
+      menu.hidden = true;
+      btn.setAttribute('aria-expanded', 'false');
+    };
+    function phoneIcon() {
+      const ic = el('span', { class: 'icon in-use-phone' });
+      ic.style.setProperty('--s', '36px');
+      ic.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="3" width="10" height="18" rx="2.5"/><path d="M11 18h2"/></svg>';
+      return ic;
+    }
+    function row(ic, name, tag, meta, endLabel, run) {
+      const x = el('button', { class: 'in-use-end', type: 'button', title: endLabel, 'aria-label': endLabel });
+      x.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+      x.addEventListener('click', (e) => {
+        e.stopPropagation();
+        x.disabled = true;
+        run();
+      });
+      const title = el('span', { class: 'in-use-name' }, el('strong', {}, name), tag ? el('span', { class: 'in-use-tag' }, tag) : null);
+      return el('div', { class: `in-use-row${tag ? ' is-current' : ''}`, role: 'menuitem' },
+        el('span', { class: 'in-use-main' }, ic, el('span', { class: 'in-use-text' }, title, el('span', {}, meta))), x);
+    }
+    function render(phones) {
+      const current = opts.current ? opts.current() : null;
+      const sessions = (phones ? phones.sessions : []).filter((s) => !ending.has(s.id));
+      sessions.sort((a, b) => (b.id === current) - (a.id === current) || b.createdAt - a.createdAt);
+      const orphans = (phones ? phones.orphans : []).filter((o) => !ending.has(o.serial));
+      const n = sessions.length + orphans.length;
+      box.hidden = !n;
+      if (n !== shown) {
+        shown = n;
+        if (opts.onChange) opts.onChange(n);
+      }
+      if (!n) return close();
+      label.textContent = `${n} phone${n === 1 ? '' : 's'} in use`;
+      const rows = sessions.map((s) => {
+        const kind = KIND[s.phone] || (s.phone ? s.phone[0].toUpperCase() + s.phone.slice(1) : '');
+        const shape = s.display && s.display.size === 'tablet' ? 'tablet' : 'phone';
+        const mine = s.id === current;
+        const where = STATE[s.state] || (mine ? 'this tab' : s.open ? 'open in another tab' : 'no tab open');
+        const meta = [`${kind} ${shape}`.trim(), where, s.createdAt && `started ${ago(s.createdAt)}`].filter(Boolean).join(', ');
+        const what = mine ? 'End this session and shut its phone down' : `End ${s.app.name} and shut its phone down`;
+        return row(icon(s.app, 36), s.app.name, mine ? 'Current' : '', meta, what, () => end(s.id, `/api/sessions/${encodeURIComponent(s.id)}?close=1`, mine ? 'this session' : s.app.name));
+      });
+      for (const o of orphans) rows.push(row(phoneIcon(), 'Phone with no session', '', o.serial, 'Shut this phone down', () => end(o.serial, `/api/phones/${o.serial}`, 'the phone')));
+      menu.replaceChildren(...rows);
+    }
+    async function refresh() {
+      if (denied) return render(null);
+      const my = ++seq;
+      let phones = null;
+      try {
+        phones = await api('/api/phones');
+      } catch (e) {
+        if (e.status === 403 || e.status === 404) denied = true; // a shared link, or an older server without the list
+      }
+      if (my === seq) render(phones);
+    }
+    async function end(key, url, name) {
+      ending.add(key);
+      try {
+        await api(url, { method: 'DELETE' });
+        toast(`Ended ${name}. Its phone is shut down.`);
+        if (opts.current && key === opts.current() && opts.onCurrentEnded) opts.onCurrentEnded(); // ended here: this tab goes too
+      } catch (e) {
+        toast(e.message || `Could not end ${name}`);
+      } finally {
+        await refresh();
+        ending.delete(key);
+      }
+    }
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      menu.hidden = !menu.hidden;
+      btn.setAttribute('aria-expanded', String(!menu.hidden));
+      if (!menu.hidden) refresh();
+    });
+    document.addEventListener('click', (e) => {
+      if (!e.composedPath().includes(box)) close();
+    });
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || menu.hidden) return;
+      e.stopPropagation(); // on the phone page Esc must not also press Back on the phone
+      close();
+    }, true);
+    refresh();
+    setInterval(() => !document.hidden && refresh(), 10000);
+    return { refresh };
+  }
+
+  return { library, el, icon, bytes, ago, toast, api, copy, loadLibrary, renderLibrary, appColour, tint, phonesInUse };
 })();

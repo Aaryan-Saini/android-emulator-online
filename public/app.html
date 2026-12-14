@@ -9,9 +9,8 @@
   <link rel="preload" href="/assets/fonts/instrument-sans.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <!-- Colours before the first paint (no flash): light or dark (saved choice, else the system setting), and the
-       palette (?palette=ember|cobalt|tide|volt on any page picks one and this browser remembers it), and the
        background colours this page took from its app last time (see Handset.tint). -->
-  <script>try{var d=document.documentElement,P=["ember","cobalt","tide","volt"],q=(new URLSearchParams(location.search).get("palette")||"").toLowerCase();if(P.indexOf(q)>=0)localStorage.setItem("handset.palette",q);var p=localStorage.getItem("handset.palette");if(p&&p!=="ember"&&P.indexOf(p)>=0)d.dataset.palette=p;d.dataset.theme=localStorage.getItem("handset.theme")||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");var t=JSON.parse(localStorage.getItem("handset.tint")||"{}")[location.pathname];if(t&&location.search.indexOf("embed=1")<0){for(var k in t)d.style.setProperty(k,t[k]);d.dataset.appTint=""}}catch(e){}</script>
+  <script>try{var d=document.documentElement;d.dataset.theme=localStorage.getItem("handset.theme")||(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark");var t=JSON.parse(localStorage.getItem("handset.tint")||"{}")[location.pathname];if(t&&location.search.indexOf("embed=1")<0){for(var k in t)d.style.setProperty(k,t[k]);d.dataset.appTint=""}}catch(e){}</script>
   <link rel="stylesheet" href="/assets/style.css">
 </head>
 <body class="player">

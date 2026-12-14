@@ -24,6 +24,21 @@
   let app = null;
   let login = null; // { id, label, state: 'working' | 'failed', step, message }
   let sessionId = null;
+  // Every phone in use on this PC, this one marked Current (header button; not inside the two-phone page's frames).
+  const inUse = embed ? null : Handset.phonesInUse({ current: () => sessionId, onCurrentEnded: () => leaveSession() });
+
+  // The session was ended with × in the "phones in use" list (here or in another tab): this tab closes. Browsers only
+  // let a script close tabs it opened (or with one history entry), so if the page is still here a moment later it
+  // goes to the home page instead. In a two-phone frame the two-phone page closes this pane.
+  let leaving = false;
+  function leaveSession() {
+    if (leaving) return;
+    leaving = true;
+    sessionStorage.removeItem(storeKey);
+    if (embed) return parent.postMessage({ type: 'duo-ended', slot }, location.origin);
+    window.close();
+    setTimeout(() => location.replace('/'), 150);
+  }
   let ws = null;
   let state = 'connecting';
   let size = { w: 1080, h: 2400 };
@@ -232,7 +247,7 @@
   }
   addEventListener('focus', renderStatus);
   addEventListener('blur', renderStatus);
-  setInterval(renderStatus, 1000); // also follows the phone starting, stopping or reconnecting
+  setInterval(() => document.hidden || renderStatus(), 1000); // also follows the phone starting, stopping or reconnecting (a tab coming back runs it at once)
 
   document.addEventListener('visibilitychange', () => {
     // Hidden tab: the server stops the video and, after a while, freezes the phone. Shown again: it wakes it.
@@ -249,7 +264,7 @@
   setInterval(() => {
     fps = video.frames;
     video.frames = 0;
-    renderMeta();
+    if (!document.hidden) renderMeta();
   }, 1000);
 
   // ======================================================================
@@ -262,9 +277,52 @@
   const coarse = matchMedia('(pointer: coarse)');
   const mobile = () => (embed ? coarse.matches || innerHeight < 560 : compactQuery.matches);
 
+  // The shape the screen was just told to take (Phone menu, or a new phone getting the saved screen): the frame on
+  // the page takes it at once, before the phone's video has turned, so a pick shows straight away and the new
+  // picture is never squeezed into the old frame. Cleared when the video arrives in that shape, GRACE_MS after the
+  // phone has taken the change (status.display) if the video still has not turned (the app keeps its own
+  // orientation, e.g. landscape-only on tablets), or after EXPECT_MS at most (servers that don't send display).
+  let expect = null; // { ar } width / height of the picked shape
+  let expectTimer = 0;
+  const EXPECT_MS = 5000;
+  const GRACE_MS = 2500; // the video took 0.5-2.2 s to turn after the change on a busy PC (2026-12-14)
+  // Shapes this app did not turn to on this page (size-orient): picked again, the frame stays as the video is.
+  const refused = new Set();
+  const giveUp = () => {
+    if (expect) refused.add(expect.key);
+    expect = null;
+    layout();
+    renderDevice();
+  };
+  function expectApplied(display) {
+    if (!expect || !display || display.size !== displayPref.size || display.orient !== displayPref.orient) return;
+    clearTimeout(expectTimer);
+    expectTimer = setTimeout(giveUp, GRACE_MS);
+  }
+  const shapeAr = { phone: 464 / 1024, tablet: 640 / 1024 }; // upright width / height, updated from the real video
+  const sameShape = (a, b) => Math.abs(a - b) / b < 0.06;
+  function expectShape() {
+    const upright = shapeAr[displayPref.size === 'tablet' ? 'tablet' : 'phone'];
+    const ar = displayPref.orient === 'landscape' ? 1 / upright : upright;
+    const key = `${displayPref.size}-${displayPref.orient}`;
+    clearTimeout(expectTimer);
+    expect = sameShape(size.w / size.h, ar) || refused.has(key) ? null : { ar, key };
+    if (expect) expectTimer = setTimeout(giveUp, EXPECT_MS);
+    layout();
+  }
+  function videoShape(w, h) {
+    const ar = w / h;
+    const upright = Math.min(ar, 1 / ar);
+    shapeAr[upright > 0.55 ? 'tablet' : 'phone'] = upright;
+    if (expect && sameShape(ar, expect.ar)) {
+      expect = null;
+      clearTimeout(expectTimer);
+    }
+  }
+
   function layout() {
     document.body.classList.toggle('compact', mobile());
-    const ar = size.w / size.h;
+    const ar = expect ? expect.ar : size.w / size.h;
     const landscape = ar > 1;
     phone.classList.toggle('landscape', landscape);
     let maxW;
@@ -666,12 +724,15 @@
     displayPref = { ...displayPref, [group]: value };
     prefs.set(DISPLAY_KEY, JSON.stringify(displayPref));
     send({ t: 'display', [group]: value });
+    expectShape(); // the frame turns now; the video follows
     if (group === 'size') toast(value === 'tablet' ? 'Switching to a tablet screen…' : 'Switching to a phone screen…');
     renderDevice(); // the menu stays open, so size and orientation can both be set
   }
   // A new phone starts as an upright phone: give it the chosen screen once it is ready.
   function applyDisplay() {
-    if (displayPref.size === 'tablet' || displayPref.orient === 'landscape') send({ t: 'display', size: displayPref.size, orient: displayPref.orient });
+    if (displayPref.size === 'tablet' || displayPref.orient === 'landscape') {
+      send({ t: 'display', size: displayPref.size, orient: displayPref.orient });
+    }
   }
   async function copyLink() {
     const ok = await copy(`${location.origin}/app/${appId}`);
@@ -824,6 +885,7 @@
     setState('connecting', { message: '', error: false });
     try {
       sessionId = await sessionWithRetry();
+      if (inUse) inUse.refresh();
       connect();
     } catch (e) {
       setState('ended', { message: e.message, error: true });
@@ -859,10 +921,13 @@
           sessionStorage.removeItem(storeKey);
           video.reset();
           forgetSignIn(); // a sign-in that was running must not carry over to the next phone
+          if (msg.close) leaveSession();
         }
         const was = state;
         setState(msg.state, msg);
+        if (inUse && msg.state !== was) inUse.refresh(); // the list's line for this phone (starting, running, ended)
         onPhoneStatus(msg);
+        expectApplied(msg.display);
         // A phone that just became ready (not one we only reconnected to): give it the chosen screen.
         if (msg.state === 'running' && !['running', 'reconnecting', 'replaced'].includes(was)) applyDisplay();
         if ((msg.account || null) !== currentAccount) {
@@ -871,6 +936,7 @@
         }
       } else if (msg.type === 'size') {
         size = { w: msg.w, h: msg.h };
+        videoShape(msg.w, msg.h);
         layout();
         renderDevice();
       } else if (msg.type === 'clipboard') {
@@ -882,6 +948,10 @@
         toast(msg.text, 6000);
         renderAccounts();
       } else if (msg.type === 'info') {
+        if (msg.kept && expect) {
+          clearTimeout(expectTimer);
+          giveUp(); // the app keeps its own orientation: the frame goes back to the shape the video really has
+        }
         toast(msg.text, 8000);
       } else if (msg.type === 'login') {
         if (msg.state === 'cancelled') {
@@ -913,7 +983,11 @@
         try {
           const { session } = await api(`/api/sessions/${sessionId}`);
           if (ws !== sock) return;
-          if (session.state === 'ended') return setState('ended', session);
+          if (session.state === 'ended') {
+            setState('ended', session);
+            if (session.close) leaveSession();
+            return;
+          }
         } catch (err) {
           if (ws !== sock) return;
           if (err.status === 404) {
@@ -929,16 +1003,25 @@
   }
 
   setInterval(() => send({ t: 'ping', t0: Math.round(performance.now()) }), 3000);
-  setInterval(() => login && login.state === 'working' && state === 'running' && render(), 200); // live sign-in timer
-  setInterval(renderMeta, 1000);
+  setInterval(() => login && login.state === 'working' && state === 'running' && !document.hidden && render(), 200); // live sign-in timer
 
   // ======================================================================
   // Input: pointer -> touch, wheel -> scroll, keyboard -> text/keys
   // ======================================================================
   const live = () => ws && ws.readyState === 1 && ['installing', 'launching', 'running'].includes(state);
   const clamp = (v) => Math.max(0, Math.min(1, v));
-  function point(e) {
+  // Where the picture is inside the canvas box: all of it, except while the frame has already taken a newly picked
+  // shape and the video has not (object-fit: contain leaves bars around the picture then).
+  function picture() {
     const r = canvas.getBoundingClientRect();
+    if (!canvas.width || !canvas.height || !r.width || !r.height) return r;
+    const s = Math.min(r.width / canvas.width, r.height / canvas.height);
+    const w = canvas.width * s;
+    const h = canvas.height * s;
+    return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+  }
+  function point(e) {
+    const r = picture();
     return [clamp((e.clientX - r.left) / r.width), clamp((e.clientY - r.top) / r.height)];
   }
   const fingers = new Map();
@@ -1018,7 +1101,7 @@
     raf: 0,
 
     add(e) {
-      const r = canvas.getBoundingClientRect();
+      const r = picture();
       if (!r.height) return;
       const unit = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? r.height * 0.85 : 1;
       // Wheel down moves the content up, which is a finger moving up.
@@ -1987,6 +2070,12 @@
     const videoP = video.init();
     const sessionP = sessionWithRetry();
     sessionP.catch(() => {});
+    // This tab's own session is known (and marked Current in the phones list) as soon as the server answers, not
+    // only after the decoder and the app details are ready.
+    sessionP.then((id) => {
+      sessionId = id;
+      if (inUse) inUse.refresh();
+    }, () => {});
     try {
       ({ app } = await api(`/api/apps/${appId}`));
     } catch {
@@ -2011,6 +2100,7 @@
     await videoP;
     try {
       sessionId = await sessionP;
+      if (inUse) inUse.refresh();
     } catch (e) {
       return setState('ended', { message: e.message, error: true });
     }

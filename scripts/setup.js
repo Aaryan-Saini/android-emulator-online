@@ -16,6 +16,8 @@ process.env.HANDSET_ALLOW_NO_SDK = '1';
 const cfg = require('../server/config');
 const { adb, shell } = require('../server/adb');
 const { run, sleep } = require('../server/util');
+const a11y = require('../server/a11y');
+const { ZRAM_SETUP_CMD, stripExtrasCmd, pushTestMedia } = require('../server/pool');
 
 const args = process.argv.slice(2);
 const force = args.includes('--force');
@@ -330,6 +332,8 @@ async function armFromData() {
   }
   const out = await shell(serial, 'sh /data/local/tmp/arm-mount.sh 2>&1; rm -f /data/local/tmp/arm-mount.sh', { timeout: 180000 }).catch((e) => `${e.stdout || ''}${e.message}`);
   if (!/MOUNTED/.test(out)) throw new Error(`could not set up the ARM translation: ${out.trim().split('\n').pop()}`);
+  // Enable hwui drawing before framework restart so system_server and the keyboard start with drawing enabled.
+  await shell(serial, 'setprop debug.hwui.drawing_enabled 1', { timeout: 10000 }).catch(() => {});
   await shell(serial, 'stop; start', { timeout: 30000 }).catch(() => {});
   await sleep(8000);
   const t0 = Date.now();
@@ -342,8 +346,61 @@ async function armFromData() {
   await asRoot(); // the restart restarts adb's root shell too
   const loaded = await shell(serial, 'grep -c ndk_translation /proc/$(pidof zygote64)/maps', { timeout: 10000 }).catch(() => '0');
   if (!(Number(loaded.trim()) > 0)) throw new Error('the ARM translation did not load');
-  await sleep(5000); // let the restarted system settle before the snapshot
   console.log('ARM translation loaded.');
+}
+
+// Wait until post-boot/GMS tasks finish (first-boot GCM registration, Chimera compilation, package broadcasts)
+// so every session resuming this snapshot wakes into a quiet idle phone instead of a CPU storm.
+async function settleSnapshot(isLight) {
+  console.log('Warming helper apps and letting background startup settle…');
+  await adb(serial, ['root'], { timeout: 20000 }).catch(() => {});
+  await adb(serial, ['wait-for-device'], { timeout: 30000 }).catch(() => {});
+  await shell(
+    serial,
+    [
+      'if [ "$(getprop debug.hwui.drawing_enabled)" != "1" ]; then setprop debug.hwui.drawing_enabled 1; am force-stop com.android.inputmethod.latin; fi',
+      'stop goldfish-logcat >/dev/null 2>&1 || true',
+      ZRAM_SETUP_CMD,
+      stripExtrasCmd({ killAll: false }),
+      ...(isLight ? ['svc wifi enable'] : []),
+    ].join('; '),
+    { timeout: 60000 },
+  ).catch(() => {});
+  if (a11y.available()) await a11y.ensureInstalled(serial).catch(() => {});
+  await pushTestMedia(serial).catch(() => {});
+  if (isLight) {
+    await shell(serial, 'cmd wifi list-networks | grep -q AndroidWifi || cmd wifi connect-network AndroidWifi open; cmd wifi start-scan', { timeout: 10000 }).catch(() => {});
+    const probe = "printf 'GET /generate_204 HTTP/1.0\\r\\nHost: connectivitycheck.gstatic.com\\r\\n\\r\\n' | timeout 2 nc connectivitycheck.gstatic.com 80 2>/dev/null | head -1";
+    let online = false;
+    for (let i = 0; i < 24; i++) {
+      const ok = await shell(serial, probe, { timeout: 5000 }).catch(() => '');
+      if (/ 204\b/.test(ok)) {
+        online = true;
+        break;
+      }
+      if (i === 10) await shell(serial, 'svc wifi disable; sleep 0.5; svc wifi enable; cmd wifi connect-network AndroidWifi open; cmd wifi start-scan', { timeout: 10000 }).catch(() => {});
+      await sleep(500);
+    }
+    console.log(online ? 'Light Wi-Fi online (AndroidWifi).' : 'Light Wi-Fi did not answer yet; continuing settle.');
+  }
+  const t0 = Date.now();
+  let calm = 0;
+  while (Date.now() - t0 < 50000) {
+    const info = await shell(serial, "cat /proc/loadavg; ps -A -o %CPU,ARGS | grep -E 'gms\\.persistent|system_server' | head -n 4", { timeout: 10000 }).catch(() => '');
+    const load1 = Number((info.match(/^([\d.]+)/) || [])[1]) || 99;
+    const elapsed = Date.now() - t0;
+    if (elapsed >= 15000 && load1 < 2.2) {
+      if (++calm >= 2) {
+        console.log(`Settled in ${Math.round(elapsed / 1000)}s (load ${load1}).`);
+        break;
+      }
+    } else {
+      calm = 0;
+    }
+    await sleep(2500);
+  }
+  const snapStats = await shell(serial, "free -m | tr '\n' ' '; echo; cat /proc/swaps | tail -n +2", { timeout: 10000 }).catch(() => '');
+  if (snapStats.trim()) console.log(`Pre-snapshot state: ${snapStats.trim()}`);
 }
 
 // Lists this profile as a kind of phone (data/emulator.json "phones"), keeping the default phone listed as "standard".
@@ -425,6 +482,7 @@ async function main() {
   }
   if (!chosen) throw new Error('No graphics mode worked.');
   if (armImage) await armFromData();
+  await settleSnapshot(AS_KIND === 'light' || /atd/i.test(img.tag));
 
   await shell(serial, [
     'settings put system accelerometer_rotation 0',
@@ -434,11 +492,16 @@ async function main() {
     'settings put secure show_ime_with_hard_keyboard 1',
     'settings put global package_verifier_enable 0',
     'settings put global verifier_verify_adb_installs 0',
+    'settings put global window_animation_scale 0',
+    'settings put global transition_animation_scale 0',
+    'settings put global disable_screen_share_protections_for_apps_and_notifications 1',
     'locksettings set-disabled true',
     'input keyevent KEYCODE_WAKEUP',
+    'wm dismiss-keyguard',
     'input keyevent KEYCODE_HOME',
+    'sync',
   ].join('; '), { timeout: 30000 }).catch(() => {});
-  await sleep(3000);
+  await sleep(2000);
 
   console.log(`Saving snapshot "${cfg.SNAPSHOT}"…`);
   const saved = await adb(serial, ['emu', 'avd', 'snapshot', 'save', cfg.SNAPSHOT], { timeout: 180000 });

@@ -35,6 +35,17 @@ const xq = (s) => {
   return `concat(${s.split("'").map((p) => `'${p}'`).join(`, "'", `)})`; // both kinds of quote in one text
 };
 
+// Install the helper APKs onto a phone if missing so snapshot builds and first-run sessions share the same path.
+async function ensureInstalled(serial) {
+  const files = apks();
+  if (!files) throw new Error('helper APKs not found in vendor/appium-uia2');
+  const installed = await shell(serial, `pm list packages ${PKG}`, { timeout: 15000 }).catch(() => '');
+  if (!installed.includes(`package:${PKG}`) || !installed.includes(`package:${TEST_PKG}`)) {
+    await adb(serial, ['install', '-r', '-g', '-t', files.server], { timeout: 180000 });
+    await adb(serial, ['install', '-r', '-g', '-t', files.test], { timeout: 120000 });
+  }
+}
+
 class A11y {
   constructor(serial) {
     this.serial = serial;
@@ -55,14 +66,8 @@ class A11y {
   }
 
   async startNow() {
-    const files = apks();
-    if (!files) throw new Error('helper APKs not found in vendor/appium-uia2');
     const { serial } = this;
-    const installed = await shell(serial, `pm list packages ${PKG}`, { timeout: 15000 }).catch(() => '');
-    if (!installed.includes(`package:${PKG}`) || !installed.includes(`package:${TEST_PKG}`)) {
-      await adb(serial, ['install', '-r', '-g', '-t', files.server], { timeout: 180000 });
-      await adb(serial, ['install', '-r', '-g', '-t', files.test], { timeout: 120000 });
-    }
+    await ensureInstalled(serial);
     await shell(serial, `am force-stop ${PKG}; am force-stop ${TEST_PKG}`, { timeout: 15000 }).catch(() => {});
     if (this.stopped) throw new Error('helper stopped while starting');
     this.proc = spawn(cfg.ADB, ['-s', serial, 'shell', `am instrument -w -e disableAnalytics true ${TEST_PKG}/androidx.test.runner.AndroidJUnitRunner`], {
@@ -203,4 +208,4 @@ class A11y {
   }
 }
 
-module.exports = { A11y, available };
+module.exports = { A11y, available, ensureInstalled };

@@ -52,63 +52,65 @@ function shell() {
   return p;
 }
 
-// Run actions (suspend, resume, trim) on a process. Resolves true when done, false if it failed or took too long.
-function processActions(pid, actions, timeout = 20000) {
-  const steps = actions.map((a) => STEPS[a]).filter(Boolean);
-  if (!Number.isInteger(pid) || pid <= 0 || !steps.length) return Promise.resolve(false);
+function execPs(buildCmd, timeout = 20000, { resetOnTimeout = true } = {}) {
+  if (process.platform !== 'win32') return Promise.resolve({ ok: false, value: '', noAnswer: false });
   return new Promise((resolve) => {
     const id = String(++seq);
     const timer = setTimeout(() => {
       pending.delete(id);
-      resolve(false);
+      resolve({ ok: false, value: '', noAnswer: true });
       // A PowerShell that does not answer in time is stuck (or was never able to start): every later command would
       // wait behind it and time out too. End it, so the next command starts a fresh one.
-      if (proc) {
+      if (resetOnTimeout && proc) {
         const p = proc;
         proc = null; // later commands start a fresh one instead of writing to the dying one
         failAll();
         p.kill();
       }
     }, timeout);
-    pending.set(id, (ok) => {
+    pending.set(id, (ok, value, noAnswer) => {
       clearTimeout(timer);
-      resolve(ok);
+      resolve({ ok, value: value || '', noAnswer: Boolean(noAnswer) });
     });
     // One line per command: PowerShell reading from stdin runs each complete line as it arrives.
-    const line = `try { $h = (Get-Process -Id ${pid} -ErrorAction Stop).Handle; ${steps.join('; ')}; 'done:${id}:ok' } catch { 'done:${id}:failed' }\n`;
     try {
-      shell().stdin.write(line);
+      shell().stdin.write(buildCmd(id));
     } catch {
       pending.delete(id);
       clearTimeout(timer);
-      resolve(false);
+      resolve({ ok: false, value: '', noAnswer: true });
     }
   });
+}
+
+// Run actions (suspend, resume, trim) on a process. Resolves true when done, false if it failed or took too long.
+function processActions(pid, actions, timeout = 20000) {
+  const steps = actions.map((a) => STEPS[a]).filter(Boolean);
+  if (!Number.isInteger(pid) || pid <= 0 || !steps.length) return Promise.resolve(false);
+  return execPs(
+    (id) => `try { $h = (Get-Process -Id ${pid} -ErrorAction Stop).Handle; ${steps.join('; ')}; 'done:${id}:ok' } catch { 'done:${id}:failed' }\n`,
+    timeout,
+  ).then((r) => r.ok);
+}
+
+// Set CPU processor affinity mask for a process via the warm helper, avoiding cold PowerShell startup lag.
+function setAffinity(pid, mask, timeout = 10000) {
+  if (!Number.isInteger(pid) || pid <= 0 || !Number.isInteger(mask) || mask <= 0) return Promise.resolve(false);
+  return execPs(
+    (id) => `try { (Get-Process -Id ${pid} -ErrorAction Stop).ProcessorAffinity = [IntPtr]${mask}; 'done:${id}:ok' } catch { 'done:${id}:failed' }\n`,
+    timeout,
+  ).then((r) => r.ok);
 }
 
 // The program a process id belongs to, lower case and without ".exe": '' when there is no such process, null when
 // that can't be told in time. Asked through the open PowerShell, because starting tasklist took 1-7 s on a busy PC.
 function processName(pid, timeout = 3000) {
   if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    const id = String(++seq);
-    const timer = setTimeout(() => {
-      pending.delete(id);
-      resolve(null);
-    }, timeout);
-    pending.set(id, (ok, name, noAnswer) => {
-      clearTimeout(timer);
-      // The helper ending is not "no such process": say it can't be told, so a live emulator is not skipped
-      resolve(noAnswer ? null : ok ? name.trim().toLowerCase() : '');
-    });
-    try {
-      shell().stdin.write(`try { 'done:${id}:ok:' + (Get-Process -Id ${pid} -ErrorAction Stop).ProcessName } catch { 'done:${id}:failed' }\n`);
-    } catch {
-      pending.delete(id);
-      clearTimeout(timer);
-      resolve(null);
-    }
-  });
+  return execPs(
+    (id) => `try { 'done:${id}:ok:' + (Get-Process -Id ${pid} -ErrorAction Stop).ProcessName } catch { 'done:${id}:failed' }\n`,
+    timeout,
+    { resetOnTimeout: false },
+  ).then((r) => (r.noAnswer ? null : r.ok ? r.value.trim().toLowerCase() : ''));
 }
 
 // Compile the code ahead of the first wake-up, so that one is fast too.
@@ -124,4 +126,4 @@ function stop() {
   }
 }
 
-module.exports = { processActions, processName, warm, stop };
+module.exports = { processActions, setAffinity, processName, warm, stop };

@@ -42,6 +42,24 @@
     tintFromApps();
   });
 
+  // A phone's session was ended from the "phones in use" list: that pane closes like its cross does. If the other one
+  // ends too (both were ended together), nothing is left to show: go to the home page.
+  const over = new Set();
+  window.addEventListener('message', (e) => {
+    if (e.origin !== location.origin || !e.data || e.data.type !== 'duo-ended') return;
+    const n = Number(e.data.slot);
+    if (!PANES.includes(n) || over.has(n)) return;
+    over.add(n);
+    setTimeout(() => {
+      if (over.size < PANES.length) return closePane(n);
+      closing = true;
+      for (const p of PANES) sessionStorage.removeItem(keyOf(p));
+      sessionStorage.removeItem(PICK_KEY);
+      window.close();
+      setTimeout(() => location.replace('/'), 150);
+    }, 400);
+  });
+
   // The background: left glow from phone 1's app, right glow from phone 2's.
   async function tintFromApps() {
     try {

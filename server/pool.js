@@ -27,6 +27,57 @@ const LOGS = path.join(cfg.DATA, 'logs');
 // Windows writes crash dumps here once it is told to (see README, "When a phone crashes").
 const DUMPS = path.join(cfg.DATA, 'crash-dumps');
 
+// Google/AOSP extras visitors' apps don't need. Excluded intentionally: com.google.android.googlesdksetup,
+// which owns the ATD AndroidWifi configuration (disabling it drops connectivity immediately).
+const EXTRA_PACKAGES = [
+  'com.google.android.youtube',
+  'com.google.android.apps.youtube.music',
+  'com.google.android.gm',
+  'com.google.android.apps.docs',
+  'com.google.android.apps.maps',
+  'com.google.android.apps.photos',
+  'com.google.android.apps.wellbeing',
+  'com.google.android.calendar',
+  'com.google.android.devicelockcontroller',
+  'com.android.traceur',
+  'com.android.printspooler',
+  'com.android.music',
+  'com.android.calendar',
+  'com.android.camera2',
+  'com.android.contacts',
+  'com.android.deskclock',
+];
+
+// ATD leaves zram.ko/zsmalloc.ko unloaded so init's swapon_all fails at boot; load them and enable 75% zRAM swap.
+const ZRAM_SETUP_CMD = [
+  'if ! grep -q zram /proc/swaps 2>/dev/null && [ -f /system_dlkm/lib/modules/zram.ko ]; then',
+  'insmod /system_dlkm/lib/modules/zsmalloc.ko >/dev/null 2>&1 || true;',
+  'insmod /system_dlkm/lib/modules/zram.ko >/dev/null 2>&1 || true;',
+  'if [ -b /dev/block/zram0 ]; then',
+  'kb=$(awk \'/^MemTotal:/{printf "%d", $2 * 0.75}\' /proc/meminfo 2>/dev/null);',
+  '[ -n "$kb" ] && [ "$kb" -gt 0 ] && echo "${kb}K" > /sys/block/zram0/disksize 2>/dev/null && mkswap /dev/block/zram0 >/dev/null 2>&1 && (swapon -p 32758 /dev/block/zram0 2>/dev/null || swapon /dev/block/zram0 2>/dev/null);',
+  'fi;',
+  'fi',
+].join(' ');
+
+function stripExtrasCmd({ killAll = false } = {}) {
+  const disables = EXTRA_PACKAGES.map((p) => `pm disable-user --user 0 ${p} >/dev/null 2>&1`).join('; ');
+  const tail = killAll ? '; am kill-all' : '';
+  return `if [ "$(settings get global handset_stripped)" != "1" ]; then ${disables}; settings put global handset_stripped 1${tail}; fi`;
+}
+
+async function pushTestMedia(serial) {
+  const dir = path.join(cfg.ROOT, 'vendor', 'test-media');
+  const files = fs.readdirSync(dir).filter((f) => /\.(jpe?g|png)$/i.test(f));
+  if (!files.length) return;
+  const marker = `/sdcard/DCIM/Camera/${files[files.length - 1]}`;
+  const has = await shell(serial, `[ -f '${marker}' ] && echo yes`, { timeout: 5000 }).catch(() => '');
+  if (has.trim() === 'yes') return;
+  await shell(serial, 'mkdir -p /sdcard/DCIM/Camera', { timeout: 10000 });
+  await Promise.all(files.map((f) => adb(serial, ['push', path.join(dir, f), `/sdcard/DCIM/Camera/${f}`], { timeout: 30000 })));
+  await shell(serial, files.map((f) => `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///sdcard/DCIM/Camera/${f}' >/dev/null`).join('; '), { timeout: 20000 });
+}
+
 class Device {
   constructor(slot, avd = cfg.AVD) {
     this.slot = slot;
@@ -148,7 +199,7 @@ class DevicePool extends EventEmitter {
       if (cfg.KEEP_PHONES_ON_RESTART && prev && online.has(serial) && (prev.state === 'busy' || prev.state === 'ready')) {
         // A phone from before the restart is still running: take it over.
         const d = new Device(slot);
-        Object.assign(d, { startedAt: prev.startedAt, state: prev.state, pid: prev.pid || null, qemuPid: prev.qemuPid || null, paused: Boolean(prev.paused), trimmed: Boolean(prev.trimmed), avd: prev.avd || 'handset-base', adopted: true, installedApps: prev.installedApps && typeof prev.installedApps === 'object' ? { ...prev.installedApps } : undefined });
+        Object.assign(d, { startedAt: prev.startedAt, state: prev.state, pid: prev.pid || null, qemuPid: prev.qemuPid || null, paused: Boolean(prev.paused), trimmed: Boolean(prev.trimmed), avd: prev.avd || cfg.AVD, adopted: true, installedApps: prev.installedApps && typeof prev.installedApps === 'object' ? { ...prev.installedApps } : undefined });
         // The saved process ids may be stale (the PC restarted, or the phone was started again by hand, and Windows
         // reuses ids): use the ones really running on this phone's port, and none (adb decides) when none match.
         const procs = running.get(d.port) || [];
@@ -463,7 +514,13 @@ class DevicePool extends EventEmitter {
       const needed = this.waiters.map((w) => w.avd);
       for (const d of this.devices) {
         const k = d.state === 'booting' ? needed.indexOf(d.avd) : -1;
-        if (k >= 0) needed.splice(k, 1);
+        if (k >= 0) {
+          if (!d.forWaiter) {
+            d.forWaiter = true;
+            this.setPriority(d, 'PRIORITY_NORMAL');
+          }
+          needed.splice(k, 1);
+        }
       }
       const wasBlocked = this.blocked;
       this.blocked = false;
@@ -731,7 +788,7 @@ class DevicePool extends EventEmitter {
       const elapsed = Date.now() - t0;
       if (i >= 1 && ((kicks === 0 && elapsed >= kickAfterMs) || (kicks === 1 && elapsed >= Math.max(9000, kickAfterMs + 7500)))) {
         kicks++;
-        await shell(device.serial, device.keepWifi ? 'svc wifi disable; sleep 0.5; svc wifi enable' : cfg.PHONE_WIFI ? 'svc wifi enable; svc data enable' : 'svc data enable', { timeout: 8000 }).catch(() => {});
+        await shell(device.serial, device.keepWifi ? 'svc wifi disable; sleep 0.5; svc wifi enable; cmd wifi list-networks | grep -q AndroidWifi || cmd wifi connect-network AndroidWifi open; cmd wifi start-scan' : cfg.PHONE_WIFI ? 'svc wifi enable; svc data enable' : 'svc data enable', { timeout: 8000 }).catch(() => {});
       }
       await sleep(300);
     }
@@ -753,13 +810,27 @@ class DevicePool extends EventEmitter {
     return winctl.processActions(pid, actions, 30000);
   }
 
-  // With two or more phones actively in use, give each its own share of the CPU cores so they stop interrupting
-  // each other; a phone running alone gets every core.
+  attachQemu(device) {
+    if (!this.devices.includes(device) || device.qemuPid || device._findingQemu || device.state === 'stopping') return;
+    device._findingQemu = true;
+    this.findQemu(device)
+      .then((qp) => {
+        if (!qp || !this.devices.includes(device) || device.state === 'stopping') return;
+        device.qemuPid = qp;
+        this.setPriority(device, device.state === 'busy' ? 'PRIORITY_ABOVE_NORMAL' : device.forWaiter ? 'PRIORITY_NORMAL' : 'PRIORITY_BELOW_NORMAL');
+        this.pinCores();
+      })
+      .catch(() => {})
+      .finally(() => (device._findingQemu = false));
+  }
+
+  // With two or more phones active (including a waiter-backed phone still booting alongside an active busy phone),
+  // give each its own share of the CPU cores so an already-busy phone does not starve a phone booting in Split Mode.
   pinCores() {
     if (process.platform !== 'win32') return;
     const n = Math.min(os.cpus().length, 30);
     const all = 2 ** n - 1;
-    const active = this.devices.filter((d) => d.state === 'busy' && !d.paused && d.qemuPid);
+    const active = this.devices.filter((d) => !d.paused && d.qemuPid && (d.state === 'busy' || (d.state === 'booting' && d.forWaiter)));
     for (const d of this.devices) {
       if (!d.qemuPid || d.state === 'stopping') continue;
       let mask = all;
@@ -771,24 +842,14 @@ class DevicePool extends EventEmitter {
       }
       if (d.affinity === mask) continue;
       d.affinity = mask;
-      run('powershell', ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${d.qemuPid}).ProcessorAffinity = [IntPtr]${mask}`], { timeout: 15000 }).catch(() => {});
+      winctl.setAffinity(d.qemuPid, mask).catch(() => {});
     }
   }
 
   // Apps visitors' apps don't need, switched off on every phone to cut background CPU and memory.
   async stripExtras(device) {
     if (!cfg.STRIP_EXTRAS) return;
-    const extras = [
-      'com.google.android.youtube',
-      'com.google.android.apps.youtube.music',
-      'com.google.android.gm',
-      'com.google.android.apps.docs',
-      'com.google.android.apps.maps',
-      'com.google.android.apps.photos',
-      'com.google.android.apps.wellbeing',
-      'com.google.android.calendar',
-    ];
-    await shell(device.serial, `${extras.map((p) => `pm disable-user --user 0 ${p} >/dev/null 2>&1`).join('; ')}; am kill-all`, { timeout: 30000 }).catch(() => {});
+    await shell(device.serial, stripExtrasCmd({ killAll: !this.isAtd(device.avd) }), { timeout: 30000 }).catch(() => {});
   }
 
   // Start the emulator as its own process (not a child of the server), so it keeps running across restarts.
@@ -854,16 +915,7 @@ class DevicePool extends EventEmitter {
           await this.kill(device);
           throw new Error('stopped on purpose');
         }
-        setTimeout(() => {
-          if (this.devices.includes(device) && !device.qemuPid && device.state !== 'stopping') {
-            this.findQemu(device).then((qp) => {
-              if (qp) device.qemuPid = qp;
-              if (device.state === 'busy') this.setPriority(device, 'PRIORITY_ABOVE_NORMAL');
-              else if (!device.forWaiter) this.setPriority(device, 'PRIORITY_BELOW_NORMAL');
-              this.pinCores();
-            }).catch(() => {});
-          }
-        }, 1500);
+        setTimeout(() => this.attachQemu(device), 1500);
         return this.waitForBoot(device);
       })
       .catch((err) => {
@@ -941,32 +993,23 @@ class DevicePool extends EventEmitter {
           // ("screen share protection"). The phone's whole screen is always captured here, so sign-in and OTP screens
           // came out black. These are test phones: show them. (Screens an app itself marks as secure are not affected.)
           'settings put global disable_screen_share_protections_for_apps_and_notifications 1',
-          // The Light phone is Google's test-device image (ATD), which switches off drawing for ordinary Android
-          // screens to save CPU (debug.hwui.drawing_enabled=0). Then the on-screen keyboard never appeared (it is such
-          // a screen, and apps only show it once they draw a frame), and apps that are not drawn with their own engine
-          // (most non-Flutter apps) stayed black. Seen and fixed 2026-12-12. Switched on before any app starts; the
-          // keyboard, already running from the snapshot, is restarted so it draws too.
-          'setprop debug.hwui.drawing_enabled 1',
-          'am force-stop com.android.inputmethod.latin',
+          // Switched on before any app starts; only force-stop the keyboard if drawing had been off so warm IME stays cached.
+          'if [ "$(getprop debug.hwui.drawing_enabled)" != "1" ]; then setprop debug.hwui.drawing_enabled 1; am force-stop com.android.inputmethod.latin; fi',
+          'stop goldfish-logcat >/dev/null 2>&1 || true',
+          ZRAM_SETUP_CMD,
           'input keyevent KEYCODE_HOME',
           ...(atd && !cfg.PHONE_WIFI ? ['svc wifi enable'] : []),
         ].join('; '),
-        { timeout: 10000 },
+        { timeout: 15000 },
       ).catch(() => {});
       await Promise.all([
         this.mobileDataOnly(device),
-        atd ? Promise.resolve() : this.stripExtras(device),
+        this.stripExtras(device),
         this.isolate(device),
       ]);
     })().catch(() => {}).finally(() => (device.setupSecs = (Date.now() - setupStart) / 1000));
     if (device.state !== 'booting') return;
-    if (!device.qemuPid) {
-      this.findQemu(device).then((qp) => {
-        if (qp) device.qemuPid = qp;
-        this.setPriority(device, device.state === 'busy' ? 'PRIORITY_ABOVE_NORMAL' : 'PRIORITY_BELOW_NORMAL');
-        this.pinCores();
-      }).catch(() => {});
-    }
+    if (!device.qemuPid) this.attachQemu(device);
     // Start Wi-Fi check + toggle in the background so sessions can install the APK in parallel instead of waiting
     // 15-20 s for Wi-Fi first; sessions await netReady right before opening the app.
     // After the setup (it decides whether the phone keeps Wi-Fi), check its internet; sessions wait for this, briefly.
@@ -1039,12 +1082,7 @@ class DevicePool extends EventEmitter {
   // Test photos (vendor/test-media) in the phone's camera roll, so apps that ask for a photo have something to pick.
   async addTestMedia(device) {
     device.mediaAdded = true;
-    const dir = path.join(cfg.ROOT, 'vendor', 'test-media');
-    const files = fs.readdirSync(dir).filter((f) => /\.(jpe?g|png)$/i.test(f));
-    if (!files.length) return;
-    await shell(device.serial, 'mkdir -p /sdcard/DCIM/Camera', { timeout: 10000 });
-    await Promise.all(files.map((f) => adb(device.serial, ['push', path.join(dir, f), `/sdcard/DCIM/Camera/${f}`], { timeout: 30000 })));
-    await shell(device.serial, files.map((f) => `am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d 'file:///sdcard/DCIM/Camera/${f}' >/dev/null`).join('; '), { timeout: 20000 });
+    await pushTestMedia(device.serial);
   }
 
   // The accessibility helper (fast sign-in) installs and starts in the background; sign-ins type until it is ready.
@@ -1253,4 +1291,4 @@ class DevicePool extends EventEmitter {
   }
 }
 
-module.exports = { DevicePool, Device };
+module.exports = { DevicePool, Device, ZRAM_SETUP_CMD, stripExtrasCmd, pushTestMedia };

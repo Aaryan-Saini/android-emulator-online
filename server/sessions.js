@@ -63,6 +63,8 @@ class Session {
       phone: this.phone,
       phones: Object.keys(cfg.PHONES),
       screen: screenDp(this.display && this.display.size), // upright size, in the units a browser's device view uses
+      display: this.display || null, // the screen the phone was last told to take (the page waits briefly for the video to match)
+      ...(this.closeTab ? { close: true } : null), // ended from the "phones in use" list: the page closes its tab
     };
   }
 }
@@ -756,6 +758,7 @@ class SessionManager {
     log('session', `${session.id.slice(0, 6)} signing in as "${account.name}"`);
     const t0 = Date.now();
     const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
+    let release = null; // lets the screen turn again (holdRotation), once the sign-in is over
     try {
       if (stopping) await stopping;
       await session.stateBusy; // a background save of the previous account may still be running
@@ -790,8 +793,10 @@ class SessionManager {
       const grants = device.granted.has(pkg) ? ':' : await grantEverything(serial, pkg);
       device.savedAt = device.savedAt || {};
       const phase = (name, since) => log('session', `${session.id.slice(0, 6)}   ${name} ${((Date.now() - since) / 1000).toFixed(1)}s`);
-      // Press Home through the video connection (instant) so the app stops drawing before it is closed.
-      const homeNow = () => {
+      // Press Home through the video connection (instant) so the app stops drawing before it is closed. The screen
+      // is held the way it is first (holdRotation), and let go once the sign-in is over (finally, below).
+      const homeNow = async () => {
+        if (!release) release = await this.holdRotation(session);
         if (session.stream) session.stream.press(3);
         return Boolean(session.stream);
       };
@@ -805,7 +810,7 @@ class SessionManager {
       if (root && fs.existsSync(saved)) {
         step('Restoring saved sign-in');
         const tp = Date.now();
-        await appstate.restore(serial, pkg, saved, { homeSent: homeNow() });
+        await appstate.restore(serial, pkg, saved, { homeSent: await homeNow() });
         phase('restored files in', tp);
         const ts = Date.now();
         await shell(serial, `${grants}; ${startCmd}`, { timeout: 60000 });
@@ -858,7 +863,7 @@ class SessionManager {
             prepared = Date.now();
             return;
           }
-          const homeSent = homeNow();
+          const homeSent = await homeNow();
           if (root && fs.existsSync(baseline)) await appstate.restore(serial, pkg, baseline, { homeSent }); // skips intro screens
           else if (root) await appstate.wipe(serial, pkg, { homeSent });
           else await shell(serial, `${homeSent ? 'sleep 0.25' : 'input keyevent 3; sleep 0.4'}; am force-stop '${pkg}'; pm clear '${pkg}'`, { timeout: 30000 }); // background first: see appstate.js
@@ -925,6 +930,7 @@ class SessionManager {
       if (!e.cancelled) report('failed', { message: `Signing in stopped: ${e.message}` });
     } finally {
       finished();
+      if (release) release();
       if (session.device) shell(serial, 'settings put secure show_ime_with_hard_keyboard 1', { timeout: 10000 }).catch(() => {});
     }
   }
@@ -946,15 +952,21 @@ class SessionManager {
     if (!device || !(session.state === 'running' || session.displayReady)) return;
     // Already like this: nothing to do (the page asks again when the phone is ready).
     const now = session.display || { size: 'phone', orient: 'portrait' };
-    if ((!size || size === now.size) && (!orient || orient === now.orient)) return;
-    // No window/transition animations (phones started before this was set at start, see pool.waitForBoot).
-    const cmds = ['settings put global window_animation_scale 0', 'settings put global transition_animation_scale 0'];
+    if ((!size || size === now.size) && (!orient || orient === now.orient)) return this.broadcast(session); // the page stops waiting for a turn (player.js expectApplied)
+    // The screen change goes first, so the phone starts turning at once (2026-12-14: the picked screen comes
+    // first); the window/transition animation settings (for phones started before pool.waitForBoot set them) after.
+    const cmds = [];
     if (size === 'tablet') cmds.push(`wm size ${TABLET.size}`, `wm density ${TABLET.density}`);
     else if (size === 'phone') cmds.push('wm size reset', 'wm density reset');
     if (orient === 'portrait' || orient === 'landscape') {
       cmds.push('settings put system accelerometer_rotation 0', `settings put system user_rotation ${orient === 'landscape' ? 1 : 0}`);
+      if (session.rotationHold) {
+        session.rotationHold = null; // picked during a sign-in or restart: this choice wins, the hold must not put the old one back
+        cmds.push('wm fixed-to-user-rotation default');
+      }
     }
-    if (cmds.length === 2) return; // nothing asked beyond the animation settings
+    if (!cmds.length) return; // nothing asked
+    cmds.push('settings put global window_animation_scale 0', 'settings put global transition_animation_scale 0');
     const t0 = Date.now();
     await this.wake(session);
     if (session.device !== device) return;
@@ -983,7 +995,7 @@ class SessionManager {
         }
         session.displayAt = 0;
         log('session', `${session.id.slice(0, 6)}   ${session.app.package} keeps the screen in ${shown}`);
-        this.broadcast(session, { type: 'info', text: `${session.app.name} keeps the screen in ${shown}, so it can't turn to ${orient}.` });
+        this.broadcast(session, { type: 'info', kept: shown, text: `${session.app.name} keeps the screen in ${shown}, so it can't turn to ${orient}.` });
       };
       session.timers.displayWarn = setTimeout(look, 2500);
     }
@@ -1014,13 +1026,38 @@ class SessionManager {
     if (!device) return;
     const gone = () => session.state === 'ended' || session.device !== device; // crashed meanwhile: see setup()
     if (kind === 'clear') session.signedInAs = null;
+    const release = await this.holdRotation(session); // the screen stays as it is while the app goes Home and reopens
     this.setState(session, 'launching', kind === 'clear' ? `Clearing data and reopening ${session.app.name}` : `Restarting ${session.app.name}`);
     if (kind === 'clear' && device.root) await appstate.wipe(device.serial, pkg).catch(() => {}); // keeps keystore keys, so saved sign-ins stay usable
     else await shell(device.serial, `input keyevent 3; sleep 0.4; ${kind === 'clear' ? `pm clear '${pkg}'` : `am force-stop '${pkg}'`}`, { timeout: 30000 }).catch(() => {});
     if (gone()) return;
     await this.launch(session, device).catch(() => {});
+    setTimeout(release, 1500); // the app has set its own orientation by then
     if (gone()) return;
     this.setState(session, 'running');
+  }
+
+  // Holds the screen turned the way the video shows it now while the app is sent Home and reopened (switching
+  // accounts, Restart app, Clear data). Home shows the launcher, which takes the screen's own orientation, so an app
+  // that keeps itself in landscape on a portrait screen (or the other way) turned for a few seconds and back
+  // (2026-12-14). Android's fixed-to-user-rotation makes the screen ignore what apps ask for until it is let go.
+  // Returns the function that lets go: the screen follows the app and the Phone menu's choice again.
+  async holdRotation(session) {
+    const device = session.device;
+    const sz = session.stream && session.stream.size;
+    if (!device || !sz) return () => {};
+    const rot = sz.w > sz.h ? 1 : 0;
+    const out = await shell(device.serial, `settings get system user_rotation; settings put system user_rotation ${rot}; wm fixed-to-user-rotation enabled`, { timeout: 10000 }).catch(() => null);
+    if (out === null) return () => {};
+    const before = (/^\s*([0-3])/.exec(String(out)) || [])[1] || '0';
+    const hold = {};
+    session.rotationHold = hold;
+    return () => {
+      if (session.rotationHold !== hold) return; // a new screen was picked meanwhile (setDisplay took over)
+      session.rotationHold = null;
+      if (session.device !== device || session.state === 'ended') return;
+      shell(device.serial, `wm fixed-to-user-rotation default; settings put system user_rotation ${before}`, { timeout: 10000 }).catch(() => {});
+    };
   }
 
   // ---------- browser connection ----------
@@ -1298,9 +1335,10 @@ class SessionManager {
     }
   }
 
-  end(session, reason = 'Session ended.', error = false) {
+  end(session, reason = 'Session ended.', error = false, { close = false } = {}) {
     if (session.state === 'ended') return;
     session.state = 'ended';
+    if (close) session.closeTab = true;
     session.message = reason;
     session.error = error;
     for (const t of Object.values(session.timers)) clearTimeout(t);

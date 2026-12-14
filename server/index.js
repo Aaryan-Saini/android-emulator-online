@@ -1,6 +1,8 @@
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
+const { pipeline } = require('stream');
 const { WebSocketServer } = require('ws');
 const cfg = require('./config');
 const store = require('./store');
@@ -102,7 +104,7 @@ function sendFile(res, file, { cache = 'no-cache', download } = {}) {
     if (res.req && res.req.method === 'HEAD') return res.end();
     // If the file disappears while it is being sent (for example the app is deleted), end the response quietly
     // instead of leaving the browser waiting on a half-sent file.
-    require('stream').pipeline(fs.createReadStream(file), res, () => {});
+    pipeline(fs.createReadStream(file), res, () => {});
   });
 }
 
@@ -154,19 +156,17 @@ async function route(req, res) {
   // The phone settings last chosen on this PC (kind of phone, phone or tablet screen, orientation), so every
   // browser and window here, the desktop shortcut's included, opens phones the same way (2026-12-11).
   if (p === '/api/defaults') {
-    const file = DEFAULTS_FILE;
-    const read = readDefaults;
-    if (req.method === 'GET') return json(res, 200, { defaults: localAdmin(req) ? read() : {} });
+    if (req.method === 'GET') return json(res, 200, { defaults: localAdmin(req) ? readDefaults() : {} });
     if (req.method === 'PUT') {
       const site = req.headers['sec-fetch-site'];
       if (!localAdmin(req) || (site && site !== 'same-origin')) return json(res, 403, { error: 'Only from this computer.' });
       const body = await readJson(req);
-      const next = read();
+      const next = readDefaults();
       if (Object.keys(cfg.PHONES).includes(body.phone)) next.phone = body.phone;
       if (['phone', 'tablet'].includes(body.size)) next.size = body.size;
       if (['portrait', 'landscape'].includes(body.orient)) next.orient = body.orient;
       fs.mkdirSync(cfg.DATA, { recursive: true });
-      writeFileSafe(file, `${JSON.stringify(next, null, 2)}\n`); // never left half-written if the PC loses power
+      writeFileSafe(DEFAULTS_FILE, `${JSON.stringify(next, null, 2)}\n`); // never left half-written if the PC loses power
       log('defaults', `new phones now open as: ${[next.phone, next.size, next.orient].filter(Boolean).join(', ')}`);
       return json(res, 200, { defaults: next });
     }
@@ -226,7 +226,6 @@ async function route(req, res) {
         extras: (Array.isArray(a.extras) ? a.extras : []).slice(0, 5).filter((x) => x && typeof x === 'object').map((x) => ({ label: str(x.label, 80), value: str(x.value, 200) })),
       }));
     if (!accounts.length) return json(res, 200, { ok: true, saved: 0 });
-    const os = require('os');
     let dir = path.join(os.homedir(), 'Downloads');
     if (!fs.existsSync(dir)) dir = path.join(cfg.DATA, 'exports');
     fs.mkdirSync(dir, { recursive: true });
@@ -275,12 +274,45 @@ async function route(req, res) {
     const session = sessions.create(app, clientIp(req), kind, { local, fresh: url.searchParams.get('new') === '1', display });
     return json(res, 201, { session: session.status() });
   }
+  // Every phone in use on this PC, for the home page's "phones in use" list, each with a way to end it for good.
+  // Only from this PC (it lists every session id). A phone kept busy with no session left (should not happen) is
+  // listed too, so it can be shut down from here as well.
+  if (p === '/api/phones') {
+    if (!localAdmin(req)) return json(res, 403, { error: 'Only from this computer.' });
+    if (req.method !== 'GET') return json(res, 405, { error: 'GET only' });
+    const active = sessions.active();
+    const list = active.map((s) => ({
+      id: s.id,
+      app: { id: s.app.id, name: s.app.name, icon: store.publicView(s.app).icon },
+      state: s.state,
+      phone: s.phone,
+      display: s.display || null,
+      open: Boolean(s.client), // a tab is showing it now
+      createdAt: s.createdAt,
+    }));
+    const orphans = pool.devices
+      .filter((d) => d.state === 'busy' && !active.some((s) => s.device === d))
+      .map((d) => ({ serial: d.serial, avd: d.avd, startedAt: d.startedAt || null }));
+    return json(res, 200, { sessions: list, orphans });
+  }
+  if (req.method === 'DELETE' && (r = m(/^\/api\/phones\/(emulator-\d+)$/))) {
+    const site = req.headers['sec-fetch-site'];
+    if (!localAdmin(req) || (site && site !== 'same-origin')) return json(res, 403, { error: 'Only from this computer.' });
+    const device = pool.devices.find((d) => d.serial === r[1]);
+    if (!device) return json(res, 404, { error: 'That phone is not running.' });
+    const owner = sessions.active().find((s) => s.device === device);
+    if (owner) sessions.end(owner, 'Ended from the phones in use list.', false, { close: true });
+    else pool.release(device);
+    log('session', `${r[1]} ended from the home page`);
+    return json(res, 200, { ok: true });
+  }
   if ((r = m(/^\/api\/sessions\/([\w-]+)$/))) {
     const session = sessions.get(r[1]);
     if (!session) return json(res, 404, { error: 'Session not found' });
     if (req.method === 'GET') return json(res, 200, { session: session.status() });
     if (req.method === 'DELETE') {
-      sessions.end(session, 'You ended the session.');
+      if (url.searchParams.get('close') === '1') sessions.end(session, 'Ended from the phones in use list.', false, { close: true });
+      else sessions.end(session, 'You ended the session.');
       return json(res, 200, { ok: true });
     }
   }
