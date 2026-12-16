@@ -168,13 +168,17 @@ async function start() {
     }
     return failed('\nIt is running but does not answer. Open its window to see why, or run "npm run live -- stop" and start it again.');
   }
-  if (!cfg.SDK) {
-    return failed('Android SDK not found. Install Android Studio (with platform-tools, emulator, build-tools and an Android 15 system image) or set ANDROID_HOME, then open this again.');
-  }
-  if (!hasSetup()) {
+  if (!cfg.SDK || !hasSetup()) {
+    // First start: setup downloads what is missing (the Android parts too, so no Android Studio is needed) and builds
+    // the phones, once.
     console.log('First-time setup has not finished yet. Running setup now (once)...');
     const r = spawnSync(process.execPath, [path.join(ROOT, 'scripts', 'setup.js'), '--no-shortcut'], { cwd: ROOT, stdio: 'inherit' });
     if (r.status !== 0) return failed('\nSetup did not finish. Fix the issue above and open Android Emulator Online again.');
+    if (!cfg.SDK) {
+      // The Android SDK was just downloaded: start again, so it is found.
+      const again = spawnSync(process.execPath, [__filename, ...args], { cwd: ROOT, stdio: 'inherit' });
+      process.exit(again.status === null ? 1 : again.status);
+    }
   }
   const port = await pickPort();
   if (!port) return failed(`Ports ${cfg.PORT} to ${cfg.PORT + 99} are all in use by other programs. Close one, or set another PORT.`);

@@ -1,4 +1,5 @@
-// One-time setup: creates the emulator profile Android Emulator Online uses and saves the clean snapshot every session boots from.
+// One-time setup: downloads the Android parts that are missing (scripts/sdk-download.js: no Android Studio needed),
+// creates the emulator profiles Android Emulator Online uses and saves the clean snapshot every session boots from.
 // Phones draw in software (no graphics card needed); --gpu=host tries the computer's graphics card instead.
 //   npm run setup                        create if missing
 //   npm run setup -- --force             rebuild from scratch
@@ -8,6 +9,7 @@
 //   --no-shortcut                        do not put a shortcut on the desktop (made when setup finishes)
 //   --no-light                           do not add the Light phone (built after the Standard one when possible)
 //   --no-arm                             build the Light phone without ARM translation (see npm run light-arm)
+//   --full                               computers under 12 GB: also the Standard phone (their first setup is Light only)
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -18,6 +20,7 @@ const { adb, shell } = require('../server/adb');
 const { run, sleep } = require('../server/util');
 const a11y = require('../server/a11y');
 const { ZRAM_SETUP_CMD, stripExtrasCmd, pushTestMedia } = require('../server/pool');
+const sdkDownload = require('./sdk-download');
 
 const args = process.argv.slice(2);
 const force = args.includes('--force');
@@ -53,31 +56,9 @@ const AS_KIND = ((args.find((a) => a.startsWith('--as=')) || '').slice(5).match(
 // --no-switch: build only; keep the default phone as it is.
 const noSwitch = args.includes('--no-switch');
 // The Light phone (Google's slim ATD test image, about 2.5 GB instead of 4 GB per phone) is built after the Standard
-// one, so the Phone menu offers both, as on a full setup. Its image is downloaded with sdkmanager if missing. Never
+// one, so the Phone menu offers both, as on a full setup. Its image is downloaded if missing (sdk-download.js). Never
 // fails the setup: without it, the Standard phone works as before.
 const LIGHT_AVD = 'handset-light';
-function findSdkManager() {
-  const name = process.platform === 'win32' ? 'sdkmanager.bat' : 'sdkmanager';
-  const tools = path.join(cfg.SDK || '', 'cmdline-tools');
-  const dirs = fs.existsSync(tools) ? ['latest', ...fs.readdirSync(tools).filter((d) => d !== 'latest')] : [];
-  const found = [...dirs.map((d) => path.join(tools, d, 'bin', name)), path.join(cfg.SDK || '', 'tools', 'bin', name)].find((p) => fs.existsSync(p));
-  return found || null;
-}
-function sdkInstall(tool, pkg) {
-  return new Promise((resolve) => {
-    const p = tool.toLowerCase().endsWith('.bat')
-      ? spawn('cmd.exe', ['/d', '/s', '/c', `""${tool}" --sdk_root="${cfg.SDK}" "${pkg}""`], { stdio: ['pipe', 'inherit', 'inherit'], windowsVerbatimArguments: true })
-      : spawn(tool, [`--sdk_root=${cfg.SDK}`, pkg], { stdio: ['pipe', 'inherit', 'inherit'] });
-    p.stdin.on('error', () => {}); // the tool may exit before the next answer is written
-    const yes = setInterval(() => {
-      try {
-        p.stdin.write('y' + String.fromCharCode(10)); // accept the SDK licence if it asks
-      } catch {}
-    }, 1000);
-    p.on('exit', (code) => (clearInterval(yes), resolve(code === 0)));
-    p.on('error', () => (clearInterval(yes), resolve(false)));
-  });
-}
 async function addLightPhone() {
   if (args.includes('--no-light') || noSwitch || AS_KIND || process.env.CI) return;
   let current = {};
@@ -86,13 +67,13 @@ async function addLightPhone() {
   } catch {}
   if (current.phones && current.phones.light) return; // already there
   const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
-  const pkg = `system-images;android-35;google_atd;${abi}`;
-  const how = `To add it later: sdkmanager "${pkg}", then npm run setup`;
-  if (!fs.existsSync(path.join(cfg.SDK, 'system-images', 'android-35', 'google_atd', abi))) {
-    const tool = findSdkManager();
-    if (!tool) return console.log(`\nLight phone skipped: its Android image is not installed and sdkmanager was not found. ${how}`);
-    console.log("\nDownloading the Light phone's Android image (about 1 GB, once)...");
-    if (!(await sdkInstall(tool, pkg))) return console.log(`Light phone skipped: the download did not finish. ${how}`);
+  if (!sdkDownload.hasLightImage(cfg.SDK)) {
+    try {
+      const { light } = await sdkDownload.fetchAll(cfg.SDK, sdkDownload.missing(cfg.SDK, { light: true }).filter((i) => i.group === 'light'));
+      await light;
+    } catch (e) {
+      return console.log(`\nLight phone skipped: its Android image could not be downloaded (${e.message}). To add it later: npm run setup`);
+    }
   }
   // Google's ATD image has no ARM translation, so apps built only for ARM phones would not start on the Light phone.
   // Its image gets the Standard phone's translation first (scripts/light-arm.js); without it, Light works as before.
@@ -411,7 +392,7 @@ function registerKind() {
     current = JSON.parse(fs.readFileSync(cfg.EMULATOR_FILE, 'utf8'));
   } catch {}
   const phones = { ...(current.phones || {}) };
-  if (AS_KIND !== 'standard' && !phones.standard && current.avd) phones.standard = current.avd;
+  if (AS_KIND !== 'standard' && !phones.standard && current.avd && current.avd !== AVD && current.avd !== phones.light) phones.standard = current.avd;
   phones[AS_KIND] = AVD;
   fs.mkdirSync(path.dirname(cfg.EMULATOR_FILE), { recursive: true });
   fs.writeFileSync(cfg.EMULATOR_FILE, JSON.stringify({ ...current, phones }, null, 2));
@@ -419,10 +400,10 @@ function registerKind() {
 }
 
 async function main() {
-  if (!cfg.SDK) throw new Error('Android SDK not found. Set ANDROID_HOME or install it via Android Studio.');
+  if (!cfg.SDK) throw new Error('Android SDK not found, and it could not be downloaded. Run npm run setup again.');
   console.log(`Android SDK: ${cfg.SDK}`);
   for (const [name, p] of [['adb', cfg.ADB], ['emulator', cfg.EMULATOR], ['aapt2', cfg.AAPT2], ['scrcpy-server', cfg.SCRCPY_SERVER]]) {
-    if (!p || !fs.existsSync(p)) throw new Error(`${name} not found${p ? ` at ${p}` : ''}. Install it with the Android SDK Manager.`);
+    if (!p || !fs.existsSync(p)) throw new Error(`${name} not found${p ? ` at ${p}` : ''}. Run npm run setup again to download it.`);
   }
   if (!noSwitch && !AS_KIND) addShortcut(); // create shortcut early so an interrupted setup still leaves one on desktop
   const accel = await run(cfg.EMULATOR, ['-accel-check'], { timeout: 30000 }).then((r) => r.stdout, (e) => e.stdout || '');
@@ -446,14 +427,10 @@ async function main() {
   }
   let img = imageFromConfig() || pickSystemImage();
   if (!img) {
-    const abi = process.arch === 'arm64' ? 'arm64-v8a' : 'x86_64';
-    const pkg = `system-images;android-35;google_apis;${abi}`;
-    const tool = findSdkManager();
-    if (tool) {
-      console.log('Downloading the Android 15 system image (once)…');
-      if (await sdkInstall(tool, pkg)) img = pickSystemImage();
-    }
-    if (!img) throw new Error(`No suitable system image found (API 30+, Google APIs). Install one, e.g.:\n  sdkmanager "${pkg}"`);
+    const { standard } = await sdkDownload.fetchAll(cfg.SDK, sdkDownload.missing(cfg.SDK, { light: false }));
+    await standard;
+    img = pickSystemImage();
+    if (!img) throw new Error('No suitable Android image found (Android 11 or newer, Google APIs). Run npm run setup again.');
   }
   console.log(`System image: ${img.api}/${img.tag}/${img.abi}`);
   if (fs.existsSync(path.join(cfg.SDK, 'system-images', img.api, img.tag, img.abi, 'handset-arm.json'))) {
@@ -516,7 +493,7 @@ async function main() {
   const phones = { ...(current.phones || {}) };
   if (AS_KIND) {
     // The first extra kind: keep the default phone in the list as "standard" (or it would be the only one left).
-    if (AS_KIND !== 'standard' && !phones.standard && current.avd) phones.standard = current.avd;
+    if (AS_KIND !== 'standard' && !phones.standard && current.avd && current.avd !== AVD && current.avd !== phones.light) phones.standard = current.avd;
     phones[AS_KIND] = AVD;
   }
   else if (!noSwitch && Object.keys(phones).length) phones.standard = AVD;
@@ -531,7 +508,81 @@ async function main() {
   console.log('Start it any time with the desktop shortcut, or: npm run live');
 }
 
-main().catch((e) => {
+// Gets what is missing first (scripts/sdk-download.js), then builds. When anything had to be downloaded, the
+// building runs in a fresh copy of this script, so it finds the new files; the Light phone's image keeps downloading
+// while the Standard phone is built, and the Light phone is built as soon as both are done.
+// Computers under 12 GB run one phone at a time, and a Standard phone (about 4 GB) is too big to be quick there: their
+// first setup builds only the Light phone, about 1.3 GB to download and a few minutes in all. --full adds the Standard
+// phone later (and with it ARM translation for the Light phone).
+const SMALL_PC = os.totalmem() < 12 * 1024 ** 3;
+const runSetup = (sdk, list, script = __filename) =>
+  new Promise((resolve) => {
+    const p = spawn(process.execPath, [script, ...list], { stdio: 'inherit', env: { ...process.env, ANDROID_HOME: sdk, HANDSET_SETUP_FETCHED: '1' } });
+    p.on('exit', (code) => resolve(code === null ? 1 : code));
+    p.on('error', () => resolve(1));
+  });
+
+async function getAll(sdk, items) {
+  if (!items.length) return;
+  const { standard, light } = await sdkDownload.fetchAll(sdk, items);
+  if (light) light.catch(() => {});
+  await standard;
+  if (light) await light;
+}
+
+async function start() {
+  if (process.env.HANDSET_SETUP_FETCHED) return main();
+  let current = {};
+  try {
+    current = JSON.parse(fs.readFileSync(cfg.EMULATOR_FILE, 'utf8'));
+  } catch {}
+  const listed = current.phones || {};
+  const custom = AS_KIND || noSwitch || args.some((a) => /^--(avd|tag|api)=/.test(a));
+  const full = args.includes('--full');
+  const lightSetup = Boolean(listed.light && !listed.standard); // set up as Light only before
+  const sdk = sdkDownload.sdkDir();
+  const rest = args.filter((a) => a !== '--full' && a !== '--no-light');
+
+  if (!custom && full && lightSetup) {
+    // Add the Standard phone to a Light-only setup, then give the Light phone ARM translation from it.
+    console.log('Adding the Standard phone (about 1.7 GB to download).');
+    await getAll(sdk, sdkDownload.missing(sdk, { light: false }));
+    const code = await runSetup(sdk, ['--avd=handset-base', '--as=standard', '--no-switch', '--no-light', '--no-shortcut']);
+    if (code !== 0 || process.arch === 'arm64' || args.includes('--no-arm')) process.exit(code);
+    process.exit(await runSetup(sdk, [], path.join(__dirname, 'light-arm.js')));
+  }
+
+  if (!custom && !full && !args.includes('--no-light') && (lightSetup || (SMALL_PC && !current.avd))) {
+    if (!lightSetup) {
+      console.log(`This computer has ${(os.totalmem() / 1024 ** 3).toFixed(0)} GB of memory, so setup builds the Light phone only: about 1.3 GB to download and a few minutes.`);
+      console.log('(For the Standard phone too, and apps built only for ARM phones: npm run setup -- --full)');
+    }
+    await getAll(sdk, sdkDownload.missing(sdk, { light: true, standardImage: false }));
+    process.exit(await runSetup(sdk, [...rest, '--tag=google_atd', '--ram=2048', `--avd=${listed.light || LIGHT_AVD}`, '--as=light', '--no-light']));
+  }
+
+  const wantLight = !args.includes('--no-light') && !noSwitch && !AS_KIND && !process.env.CI && !listed.light;
+  const items = sdkDownload.missing(sdk, { light: wantLight });
+  if (!items.length) return main();
+  const { standard, light } = await sdkDownload.fetchAll(sdk, items, { background: true }); // the Standard phone builds meanwhile
+  if (light) light.catch(() => {}); // looked at once the Standard phone is built
+  await standard;
+  const code = await runSetup(sdk, light ? [...args, '--no-light'] : args);
+  if (code !== 0 || !light) process.exit(code);
+  console.log("\nFinishing the Light phone's download...");
+  try {
+    await light;
+  } catch (e) {
+    console.log(`Light phone skipped: ${e.message} To add it later: npm run setup`);
+    process.exit(0);
+  }
+  process.exit(await runSetup(sdk, args.filter((a) => a !== '--force' && a !== '--no-light')));
+}
+
+start().catch((e) => {
   console.error(`\nSetup failed: ${e.message}`);
-  adb(serial, ['emu', 'kill'], { timeout: 5000 }).catch(() => {}).finally(() => process.exit(1));
+  Promise.resolve()
+    .then(() => cfg.ADB && adb(serial, ['emu', 'kill'], { timeout: 5000 }))
+    .catch(() => {})
+    .finally(() => process.exit(1));
 });

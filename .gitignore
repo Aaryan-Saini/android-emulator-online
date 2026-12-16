@@ -1,2 +1,6 @@
 node_modules/
 data/
+
+# This PC's own hypervisor switches and their logs (not part of the project)
+scripts/use-*.bat
+*.log

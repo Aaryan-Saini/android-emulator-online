@@ -438,6 +438,10 @@ class DevicePool extends EventEmitter {
   roomFor(avd) {
     if (this.devices.length >= cfg.MAX_SLOTS) return false;
     if (cfg.MAX_DEVICES > 0) return this.devices.length < cfg.MAX_DEVICES;
+    // The first phone may always start when this computer has the memory for one at all. On an 8 GB computer the free
+    // memory alone (Windows and a browser hold most of it) never reached a phone plus the reserve, so no phone ever
+    // started; Windows makes room by moving idle programs out of memory. The reserve applies to every further phone.
+    if (!this.devices.length) return os.totalmem() >= this.phoneMemory(avd) + 2560 * MB;
     const promised = this.devices.filter((d) => d.state === 'booting' || d.trimmed).reduce((n, d) => n + this.phoneMemory(d.avd), 0);
     return os.freemem() - promised >= this.phoneMemory(avd) + cfg.MEMORY_RESERVE_MB * MB;
   }

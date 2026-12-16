@@ -68,7 +68,10 @@ const PHONES = process.env.HANDSET_AVD
   : emulatorMode.phones && typeof emulatorMode.phones === 'object' && Object.keys(emulatorMode.phones).length
     ? emulatorMode.phones
     : { standard: emulatorMode.avd || 'handset-base' };
-const DEFAULT_PHONE = PHONES[env('DEFAULT_PHONE', 'standard')] ? env('DEFAULT_PHONE', 'standard') : Object.keys(PHONES)[0];
+// Computers with less than 12 GB start with the Light phone (about 3 GB instead of 4), when there is one.
+const SMALL_PC = os.totalmem() < 12 * 1024 ** 3;
+const DEFAULT_KIND = env('DEFAULT_PHONE', SMALL_PC && PHONES.light ? 'light' : 'standard');
+const DEFAULT_PHONE = PHONES[DEFAULT_KIND] ? DEFAULT_KIND : Object.keys(PHONES)[0];
 const phoneKind = (kind) => (PHONES[kind] ? kind : DEFAULT_PHONE);
 
 function emulatorDisplayArgs(mode = emulatorMode) {
@@ -115,7 +118,8 @@ module.exports = {
   // How many phones may run at once. 0 = as many as this computer's memory allows: another phone starts only if its
   // memory fits while MEMORY_RESERVE_MB stays free for Windows and other programs.
   MAX_DEVICES: num('MAX_DEVICES', 0),
-  MEMORY_RESERVE_MB: num('MEMORY_RESERVE_MB', 2048),
+  // An eighth of the computer's memory, at most 2 GB: 2 GB on 16 GB or more, 1 GB on 8 GB.
+  MEMORY_RESERVE_MB: num('MEMORY_RESERVE_MB', Math.min(2048, Math.round(os.totalmem() / 1024 ** 2 / 8))),
   // The emulator only accepts even console ports up to 5682, which caps the number of phone slots.
   MAX_SLOTS: Math.max(1, Math.floor((5682 - num('EMULATOR_BASE_PORT', 5620)) / 2) + 1),
   // Spare phones kept ready for the next visitor. With FREEZE_SPARE they are paused and their memory handed back

@@ -101,15 +101,16 @@ Trying an Android app is clumsy. You sideload an APK onto a phone you have to fi
 
 ## Quick start
 
-You need Node.js 18+, the Android SDK and hardware virtualization. [Full requirements](#requirements).
+You need Node.js 18+ and hardware virtualization switched on. Nothing else: setup downloads the Android parts itself (no Android Studio needed). [Full requirements](#requirements).
 
 ```bash
 git clone https://github.com/Aaryan-Saini/android-emulator-online.git
 cd android-emulator-online
 npm install       # installs packages and puts a shortcut on your desktop
-npm run setup     # once: builds the Standard and Light phones (add --no-light for Standard only)
-npm run live      # starts it in its own window and opens http://localhost:3000
+npm run live      # first time: downloads and builds the Standard and Light phones, then opens http://localhost:3000
 ```
+
+The first start downloads about 3 GB from Google (adb, the emulator and the Android images of both phones) and builds the phones; on a 80 Mbit/s connection that is about 5 minutes of downloading and 15 minutes in all. The Standard phone is built while the Light phone's image is still downloading, and an interrupted download continues where it stopped. On a computer with less than 12 GB of memory, setup builds only the Light phone: about 1.3 GB and a few minutes (`npm run setup -- --full` adds the Standard phone later, which apps built only for ARM phones need there). To only set up, without starting: `npm run setup` (add `--no-light` for the Standard phone only).
 
 From then on, just open **Android Emulator Online** on your desktop: it starts everything (running setup first if it hasn't been done yet) and opens the page. Drop an APK on the page, or click the phone to choose one, and it opens on a phone.
 
@@ -127,19 +128,13 @@ Each person who clones this runs their own copy. Uploaded apps, saved accounts a
 | | Minimum | Recommended |
 | --- | --- | --- |
 | CPU | 4 cores with virtualization (Intel VT-x or AMD-V) | 6 cores or more |
-| Memory | 8 GB, for one Light phone (estimated) | 16 GB or more |
+| Memory | 8 GB: one Light phone at a time (setup builds only the Light phone) | 16 GB or more |
 | Disk | 20 GB free (both kinds of phone) | An SSD |
 | System | Windows 10/11, Linux with KVM, or macOS | |
 | Browser | A current Chrome, Edge, Firefox or Safari | Chrome or Edge |
 
 - **Virtualization** must be switched on. Windows: enable it in the BIOS, then *Windows Features → Windows Hypervisor Platform*. Linux: KVM (`/dev/kvm`). macOS: nothing to do.
-- **Android SDK** with platform-tools, the emulator, build-tools and an Android 15 *Google APIs* image. The easiest way is [Android Studio](https://developer.android.com/studio) → *Settings → Android SDK*, or with the command-line tools:
-
-  ```bash
-  sdkmanager "platform-tools" "emulator" "build-tools;35.0.0" "system-images;android-35;google_apis;x86_64"
-  ```
-
-  On an Apple silicon Mac use `system-images;android-35;google_apis;arm64-v8a`. The SDK is found in its usual place, or set `ANDROID_HOME`.
+- **Android SDK**: nothing to install. Setup downloads what is missing straight from Google's Android SDK repository (platform-tools, the emulator, build-tools and the Android 15 images: about 3 GB) into the usual SDK folder, or uses the one Android Studio already installed (`ANDROID_HOME` if set). Linux needs `unzip`.
 - No graphics card is needed: phones are drawn on the CPU.
 
 ## Performance
@@ -243,7 +238,7 @@ Uploaded apps and saved accounts stay in `data/` on your computer. Every phone i
 No. Phones use Google's *Google APIs* image, so apps that use Google sign-in, Maps or notifications work, but there is no Play Store.
 
 **How many phones can I run?**
-As many as your memory holds: about 4 GB per Standard phone and 3 GB per Light phone, with 2 GB kept free for Windows. On 32 GB that is about 7 Standard phones. A new phone waits only when the next one would not fit. CPU is the other limit: phones busy at the same moment slow each other down (on 6 cores, two at once roughly triples frame times), while phones you are not using are frozen or idle.
+As many as your memory holds: about 4 GB per Standard phone and 3 GB per Light phone, with an eighth of your memory (at most 2 GB) kept free for Windows. The first phone always starts if the computer has the memory for one at all, so an 8 GB computer runs one phone (Windows moves idle programs out of memory to make room); computers under 12 GB open Light phones unless you pick Standard. On 32 GB that is about 7 Standard phones. A new phone waits only when the next one would not fit. CPU is the other limit: phones busy at the same moment slow each other down (on 6 cores, two at once roughly triples frame times), while phones you are not using are frozen or idle.
 
 **Can I upload an `.aab`?**
 Convert it to an APK or a universal `.apks` with bundletool first. `.apk`, `.apks` and `.xapk` work directly.
@@ -275,11 +270,11 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 | `PORT` | `3000` | Web address port. If another program already uses it, the desktop shortcut and `npm run live` start on the next free port and open that instead |
 | `HOST` | `127.0.0.1` | Who can open it: only this computer. `0.0.0.0` opens it to your network (anyone on the same Wi-Fi) |
 | `MAX_DEVICES` | `0` | Phones that may run at once. `0` = as many as memory allows |
-| `MEMORY_RESERVE_MB` | `2048` | Memory always left free for Windows and other programs when `MAX_DEVICES` is `0` |
+| `MEMORY_RESERVE_MB` | an eighth of memory, at most `2048` | Memory left free for Windows and other programs when `MAX_DEVICES` is `0` (the first phone may always start) |
 | `WARM_DEVICES` | `1` | Spare phones kept ready of the kind used last (frozen while they wait, see `FREEZE_SPARE`) |
 | `SPARE_EVERY_KIND` | `true` | Also keep one frozen spare of every other kind, so switching between Standard and Light doesn't start a phone from scratch |
 | `PREINSTALL_APPS` | `3` | Most recently used apps each spare installs before it is frozen. `0` = off |
-| `DEFAULT_PHONE` | `standard` | Kind of phone you get unless you choose |
+| `DEFAULT_PHONE` | `standard` (`light` under 12 GB) | Kind of phone you get unless you choose |
 | `SESSION_MINUTES` | `0` | Maximum session length. `0` means no limit |
 | `IDLE_SECONDS` | `120` | Shut a phone down this long after its tab closes |
 | `PAUSE_HIDDEN_SECONDS` | `60` | A phone whose tab is in the background keeps running this long, then its video stops and it is frozen |
@@ -304,7 +299,7 @@ Put them in `data/settings.json` (it stays on your computer), for example `{ "MA
 
 - `npm run live` runs the server in its own minimized window (on Windows; elsewhere in the background, logging to `data/logs/server.log`), so it keeps going after the terminal closes. `npm start` runs it in the current terminal instead. Both restart the server if it stops, and phones keep running across restarts. `npm run live -- stop` stops everything (or `Ctrl+C` on `npm start`, then `npm run stop-phones`).
 - `npm run setup -- --force` rebuilds the phone snapshot. Phones are 464×1024 (the largest size the video is ever sent at) with the same app layout as a Pixel 7, 3 GB of memory and 3 cores, drawn in software. Options: `--gpu=host` (use your graphics card instead: can be faster, but less tested), `--screen=WxH@dpi`, `--ram=MB`, `--cores=N`, `--api=LEVEL`, `--tag=IMAGE`, `--avd=NAME` (build a separate profile while phones are running), `--no-switch`, `--no-light`, `--no-arm`, `--no-shortcut`.
-- **Light phones** (Google's slim ATD test image) are built by `npm run setup` right after the Standard phone, downloading the image with `sdkmanager` if it is missing, so the Phone menu offers Standard and Light. `npm run setup -- --no-light` skips it; running `npm run setup` again later adds it.
+- **Light phones** (Google's slim ATD test image) are built by `npm run setup` right after the Standard phone (their image downloads while the Standard phone is built), so the Phone menu offers Standard and Light. `npm run setup -- --no-light` skips it; running `npm run setup` again later adds it.
 - **ARM apps on the Light phone.** Google's ATD image can't run apps whose code is built only for ARM phones (for example a Flutter app built with `--target-platform android-arm64`); the Standard phone can, through Google's ARM translation. Setup copies that translation from the Standard phone into a new Light image (`system-images/android-35/google_atd_arm/x86_64` in your SDK), so both phones run ARM apps. Light phones built before this: run `npm run light-arm` once (about 6 minutes, your current Light phone keeps working meanwhile), then restart. `--no-arm` on setup skips it. If a Light phone ever can't run an app's code, the app opens on a Standard phone instead and the page says why.
 
 </details>

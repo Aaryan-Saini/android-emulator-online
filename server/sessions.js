@@ -433,7 +433,17 @@ class SessionManager {
         this.run(session).catch((err) => this.end(session, err.message, true));
         return;
       }
-      if (!plan.runs && plan.needs.length) log('session', `${session.id.slice(0, 6)} ${app.package} has its main code only for ${plan.needs.join(', ')} but this phone runs ${(abis || []).join(', ')}; it may not start`);
+      if (!plan.runs && plan.needs.length) {
+        log('session', `${session.id.slice(0, 6)} ${app.package} has its main code only for ${plan.needs.join(', ')} but this phone runs ${(abis || []).join(', ')}; it may not start`);
+        // A Light-only setup (computers under 12 GB) has no phone that translates ARM code: say how to add one.
+        if (plan.needs.every((a) => a.startsWith('arm')) && !cfg.PHONES.standard) {
+          session.info = `${app.name} is built for ARM phones only, which this Light phone can't run, so it may not start. To run such apps, run "npm run setup -- --full" once (about 2 GB more to download).`;
+          if (session.client) {
+            this.broadcast(session, { type: 'info', text: session.info });
+            session.info = null;
+          }
+        }
+      }
       const t0 = Date.now();
       let result;
       try {

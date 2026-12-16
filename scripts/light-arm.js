@@ -79,7 +79,8 @@ async function restart(phone, what) {
   await root(phone);
 }
 
-const out = (r) => `${r.stdout || ''}${r.stderr || ''}`;
+// What a command printed; for a failed one with no output (for example cut off at its time limit), why it failed.
+const out = (r) => `${r.stdout || ''}${r.stderr || ''}` || (r instanceof Error ? (r.killed ? 'it did not finish in time' : r.message) : '');
 
 // ---------- steps ----------
 
@@ -221,7 +222,7 @@ async function buildArmImage({ force = false, log = console.log, donor, donorMod
     await adb(builder.serial, ['push', files, '/data/local/tmp/'], { timeout: 300000 });
     await adb(builder.serial, ['push', path.join(work, 'arm-install.sh'), '/data/local/tmp/arm-install.sh'], { timeout: 30000 });
     const q = (s) => `'${String(s).replace(/'/g, '')}'`;
-    const result = out(await adb(builder.serial, ['shell', `sh /data/local/tmp/arm-install.sh ${q(info.abis)} ${q(info.bridge)} ${q(info.isa || 'x86_64')} ${q(info.version)}`], { timeout: 120000 }).catch((e) => e));
+    const result = out(await adb(builder.serial, ['shell', `sh /data/local/tmp/arm-install.sh ${q(info.abis)} ${q(info.bridge)} ${q(info.isa || 'x86_64')} ${q(info.version)}`], { timeout: 600000 }).catch((e) => e)); // copying into the system can take minutes on a busy PC
     if (!/INSTALLED/.test(result)) throw new Error(`installing the translation failed: ${result.trim().split('\n').slice(-2).join(' ')}`);
     await shell(builder.serial, 'rm -rf /data/local/tmp/arm /data/local/tmp/arm-install.sh; sync', { timeout: 30000 }).catch(() => {});
 
@@ -301,7 +302,7 @@ async function main() {
 
 if (require.main === module) {
   main().catch((e) => {
-    console.error(`\nCould not give the Light phone ARM translation: ${e.message}`);
+    console.error(`\nCould not give the Light phone ARM translation: ${e.message}. The Light phone works as before; to try again: npm run light-arm`);
     process.exit(1);
   });
 }
