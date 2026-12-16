@@ -52,6 +52,9 @@ async function waitBoot(phone, what, ms = 6 * 60000) {
 }
 
 async function root(phone) {
+  // A Play Store image has no adb root: say so instead of waiting for root that never comes.
+  const debuggable = (await shell(phone.serial, 'getprop ro.debuggable', { timeout: 8000 }).catch(() => '')).trim();
+  if (debuggable === '0') throw new Error('the Standard phone is a Play Store build without adb root (rebuild it with: npm run setup -- --force)');
   await adb(phone.serial, ['root'], { timeout: 30000 }).catch(() => {});
   await adb(phone.serial, ['wait-for-device'], { timeout: 60000 }).catch(() => {});
   for (let i = 0; i < 30; i++) {
