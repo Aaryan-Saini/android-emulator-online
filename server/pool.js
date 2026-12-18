@@ -102,6 +102,42 @@ const alive = (pid) => {
 };
 const pidAlive = (pid) => Boolean(pid) && alive(pid);
 
+// What a phone's emulator printed while starting (saved per phone in data/logs/phones), so a failed start says why.
+const PHONE_LOGS = path.join(LOGS, 'phones');
+// The phone's saved start-up state (the snapshot) cannot run here. Typically after Windows switched how it runs
+// virtual machines (Windows hypervisor or AEHD): a snapshot saved under one crashes at once under the other
+// ("AEHD: entry failed, hardware error 0x80000021", seen 2026-12-18) and every start timed out after 2.5 minutes.
+const SNAPSHOT_BROKEN = /entry failed, hardware error|invalid guest state|failed to load snapshot|snapshot\b.*\b(incompatible|could not be loaded|cannot be loaded)|loading snapshot\b.*\bfailed/i;
+const DRIVER_CHANGED = /entry failed, hardware error|invalid guest state/i;
+// A snapshot repair in progress (see rebuildOne): { avd, pid, log }. It runs as its own process, so it survives a
+// server restart, and the next server waits for it (or starts it again when it was cut off).
+const REBUILD_FILE = path.join(cfg.DATA, 'rebuild.json');
+const BUILD_PORT = 5598; // setup's
+const AVD_HOME = process.env.ANDROID_AVD_HOME || path.join(os.homedir(), '.android', 'avd');
+const hasSnapshot = (avd) => fs.existsSync(path.join(AVD_HOME, `${avd}.avd`, 'snapshots', cfg.SNAPSHOT));
+// Which virtual machine driver (WHPX, AEHD, KVM, HVF...) a profile's snapshot was made or last started with. A snapshot
+// only runs under the driver it was made with, so after a switch it is made again as soon as the server starts.
+const DRIVER_FILE = (avd) => path.join(AVD_HOME, `${avd}.avd`, 'handset-driver.txt');
+const driverName = (accelCheck) => ((String(accelCheck).match(/^\s*([A-Za-z]+)\s*(?:\([^)]*\))?\s*is installed and usable/m) || [])[1] || '').toUpperCase();
+function phoneOutput(device) {
+  return (device.logFiles || [])
+    .map((f) => {
+      try {
+        const b = fs.readFileSync(f);
+        return b.subarray(Math.max(0, b.length - 65536)).toString('utf8');
+      } catch {
+        return '';
+      }
+    })
+    .join('\n');
+}
+// The line that best says why a start failed.
+function failureReason(text) {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const hit = lines.find((l) => SNAPSHOT_BROKEN.test(l)) || [...lines].reverse().find((l) => /\b(fatal|panic|error|failed)\b/i.test(l) && !/vulkan|SharedLibrary|qemu\.conf|android_fopen/i.test(l));
+  return hit ? hit.replace(/^(ERROR|FATAL|WARNING|INFO|DEBUG|VERBOSE)\s*\|\s*/i, '').slice(0, 200) : '';
+}
+
 class DevicePool extends EventEmitter {
   constructor() {
     super();
@@ -114,6 +150,9 @@ class DevicePool extends EventEmitter {
     this.lastOnline = new Set(); // phones adb listed at the last look
     this.spareAvd = this.loadPreferredAvd();
     this.abis = readJson(ABIS_FILE, null) || {}; // processor types each phone profile runs, learned from its phones
+    this.rebuilding = new Set(); // profiles whose snapshot is being made again (no phone of them starts meanwhile)
+    this.rebuildTried = new Set(); // made again once already since the server started: never in a loop
+    this.rebuildQueue = Promise.resolve(); // one at a time: they share setup's build port
   }
 
   // The processor types a phone runs apps as, best first, e.g. ['x86_64', 'arm64-v8a'] on a Standard phone (it
@@ -184,6 +223,9 @@ class DevicePool extends EventEmitter {
 
   async start() {
     winctl.warm(); // ready before the first wake-up
+    this.resumeRebuild()
+      .then(() => this.checkDriver())
+      .catch((e) => log('pool', `checking the phones' saved start-up states failed: ${e.message}`));
     await adb(null, ['start-server'], { timeout: 30000 }).catch(() => {});
     const online = await this.onlineSerials();
     this.lastOnline = online;
@@ -532,6 +574,16 @@ class DevicePool extends EventEmitter {
       // and can blow up 30s into 3+ minutes). Boot one at a time cleanly, highest demand first.
       let booting = this.devices.filter((d) => d.state === 'booting').length;
       for (const avd of needed) {
+        if (this.rebuilding.has(avd)) continue; // starts once its snapshot is made again
+        if (!hasSnapshot(avd) && fs.existsSync(path.join(AVD_HOME, `${avd}.avd`, 'config.ini'))) {
+          if (!this.rebuildTried.has(avd)) {
+            log('pool', `the ${this.kindOf(avd)} phone has no saved start-up state`);
+            this.rebuildSnapshots([avd]);
+          } else {
+            this.failWaiters(avd, `The ${this.kindOf(avd)} phone could not be set up again on this PC. Run "npm run setup -- --force" in the project folder, then open the app again.`);
+          }
+          continue;
+        }
         if (!this.roomFor(avd)) {
           // No room: an idle phone of another kind (a spare nobody asked for) makes way. When it is gone,
           // maintain() runs again and starts the one that is needed.
@@ -573,6 +625,7 @@ class DevicePool extends EventEmitter {
         } else {
           // The kind used last first, then one of each other kind.
           for (const avd of this.spareAvds()) {
+            if (this.rebuilding.has(avd)) continue;
             for (let need = missing(avd); need > 0 && booting < MAX_CONCURRENT_BOOTS && this.roomFor(avd); need--) {
               booting++;
               this.boot(avd);
@@ -614,6 +667,130 @@ class DevicePool extends EventEmitter {
     this.pinCores();
     this.save();
     this.emit('change');
+  }
+
+  // Makes these profiles' snapshots again with setup (scripts/setup.js --force on the same profile and settings), one
+  // at a time, the one someone waits for first. Their phones do not start meanwhile; waiting visitors are told why.
+  rebuildSnapshots(avds) {
+    for (const avd of avds.filter((a, i, list) => a && list.indexOf(a) === i)) {
+      if (this.rebuilding.has(avd) || this.rebuildTried.has(avd)) continue;
+      this.rebuilding.add(avd);
+      this.rebuildTried.add(avd);
+      this.rebuildQueue = this.rebuildQueue.then(() =>
+        this.rebuildOne(avd).catch((e) => log('pool', `making the ${this.kindOf(avd)} phone again failed: ${e.message}`)),
+      );
+    }
+    this.emit('change');
+  }
+
+  async rebuildOne(avd, running = null) {
+    const kind = this.kindOf(avd);
+    try {
+      let job = running;
+      if (!job) {
+        // Its phones still starting or closing hold its files.
+        for (let i = 0; i < 120 && this.devices.some((d) => d.avd === avd); i++) {
+          if (this.devices.some((d) => d.avd === avd && (d.state === 'ready' || d.state === 'busy'))) {
+            return log('pool', `a ${kind} phone is running fine, so its snapshot is not made again`);
+          }
+          for (const d of this.devices.filter((x) => x.avd === avd && x.state === 'booting')) this.destroy(d);
+          await sleep(500);
+        }
+        await sleep(2000);
+        // Setup builds on port 5598: wait while another setup on this PC uses it.
+        for (let i = 0; i < 240 && (await this.onlineSerials()).has(`emulator-${BUILD_PORT}`); i++) await sleep(5000);
+        const ini = fs.readFileSync(path.join(AVD_HOME, `${avd}.avd`, 'config.ini'), 'utf8');
+        const get = (k) => {
+          const line = ini.split(/\r?\n/).find((l) => l.startsWith(`${k}=`));
+          return line ? line.slice(k.length + 1).trim() : '';
+        };
+        const gpu = { swiftshader_indirect: 'swiftshader', host: 'host', swangle: 'swangle' }[get('hw.gpu.mode')] || 'swiftshader';
+        const args = [path.join(cfg.ROOT, 'scripts', 'setup.js'), `--avd=${avd}`, '--force', '--no-switch', '--no-shortcut', '--no-light', `--gpu=${gpu}`];
+        if (get('hw.ramSize')) args.push(`--ram=${get('hw.ramSize')}`);
+        if (get('hw.cpu.ncore')) args.push(`--cores=${get('hw.cpu.ncore')}`);
+        if (get('hw.lcd.width') && get('hw.lcd.height') && get('hw.lcd.density')) args.push(`--screen=${get('hw.lcd.width')}x${get('hw.lcd.height')}@${get('hw.lcd.density')}`);
+        const logFile = path.join(LOGS, `rebuild-${avd}.log`);
+        log('pool', `making the ${kind} phone's saved start-up state again, about 4 minutes. Details: ${path.relative(cfg.ROOT, logFile)}`);
+        const fd = fs.openSync(logFile, 'w');
+        // Its own process (detached), so a server restart in the middle does not cut it off.
+        const child = spawn(process.execPath, args, { cwd: cfg.ROOT, detached: true, stdio: ['ignore', fd, fd], windowsHide: true, env: { ...process.env, HANDSET_SETUP_FETCHED: '1', ANDROID_HOME: cfg.SDK } });
+        fs.closeSync(fd);
+        child.on('error', () => {});
+        child.unref();
+        job = { avd, pid: child.pid, log: logFile, startedAt: Date.now() };
+        writeFileSafe(REBUILD_FILE, JSON.stringify(job, null, 2));
+      } else {
+        log('pool', `the ${kind} phone is still being made again (started before the restart); waiting for it`);
+      }
+      while (pidAlive(job.pid)) await sleep(2000);
+      fs.rmSync(REBUILD_FILE, { force: true });
+      let said = '';
+      try {
+        said = fs.readFileSync(job.log, 'utf8');
+      } catch {}
+      if (hasSnapshot(avd) && /Built profile|Done \(/.test(said)) log('pool', `the ${kind} phone is ready again (made again in ${Math.round((Date.now() - job.startedAt) / 1000)}s)`);
+      else log('pool', `making the ${kind} phone again failed (see ${path.relative(cfg.ROOT, job.log)}); run "npm run setup -- --force" to try by hand`);
+    } finally {
+      this.rebuilding.delete(avd);
+      this.failures = 0;
+      this.pausedUntil = 0;
+      this.maintain();
+    }
+  }
+
+  // At start: a repair still running from before the restart is waited for; one that was cut off (the server or PC
+  // stopped in the middle) has its build phone closed and runs again.
+  async resumeRebuild() {
+    const job = readJson(REBUILD_FILE, null);
+    if (!job || !job.avd) return;
+    const name = job.pid && pidAlive(job.pid) ? await winctl.processName(job.pid).catch(() => null) : '';
+    if (name === 'node' || (name === null && pidAlive(job.pid))) {
+      this.rebuilding.add(job.avd);
+      this.rebuildTried.add(job.avd);
+      this.rebuildQueue = this.rebuildQueue.then(() => this.rebuildOne(job.avd, job).catch((e) => log('pool', `making the phone again failed: ${e.message}`)));
+      this.emit('change');
+      return;
+    }
+    log('pool', `making the ${this.kindOf(job.avd)} phone again was cut off; starting it over`);
+    fs.rmSync(REBUILD_FILE, { force: true });
+    await this.closeBuildPhone();
+    this.rebuildSnapshots([job.avd]);
+  }
+
+  // Snapshots made under another driver than this PC uses now are made again right away (they would not start).
+  async checkDriver() {
+    if (!cfg.EMULATOR) return;
+    const out = await run(cfg.EMULATOR, ['-accel-check'], { timeout: 30000 }).then((r) => r.stdout, (e) => e.stdout || '');
+    this.driver = driverName(out);
+    if (!this.driver) return;
+    const stale = Object.values(cfg.PHONES).filter((avd) => {
+      try {
+        const was = fs.readFileSync(DRIVER_FILE(avd), 'utf8').trim();
+        return was && was !== this.driver;
+      } catch {
+        return false;
+      }
+    });
+    if (!stale.length) return;
+    log('pool', `this PC now runs phones with ${this.driver}; saved start-up states made with another driver are made again first`);
+    this.rebuildSnapshots(stale);
+  }
+
+  // The build phone a cut-off repair left running (it would block every phone of that profile).
+  async closeBuildPhone() {
+    await adb(`emulator-${BUILD_PORT}`, ['emu', 'kill'], { timeout: 10000 }).catch(() => {});
+    if (process.platform !== 'win32') return;
+    const ps = `Get-CimInstance Win32_Process -Filter "Name like 'emulator%' or Name like 'qemu-system%'" | Where-Object { $_.CommandLine -match '-port ${BUILD_PORT}\\b' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+    await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 20000 }).catch(() => {});
+    await sleep(2000);
+  }
+
+  // Everyone waiting for a phone of this profile gets this message instead of a phone.
+  failWaiters(avd, message) {
+    const gone = this.waiters.filter((w) => w.avd === avd);
+    if (!gone.length) return;
+    this.waiters = this.waiters.filter((w) => w.avd !== avd);
+    for (const w of gone) w.reject(new Error(message));
   }
 
   kindOf(avd) {
@@ -857,15 +1034,48 @@ class DevicePool extends EventEmitter {
   }
 
   // Start the emulator as its own process (not a child of the server), so it keeps running across restarts.
-  async spawnEmulator(args) {
-    if (process.platform === 'win32') {
-      const quoted = args.map((a) => `'${String(a).replace(/'/g, "''")}'`).join(',');
-      const ps = `(Start-Process -FilePath '${cfg.EMULATOR.replace(/'/g, "''")}' -ArgumentList ${quoted} -WindowStyle Hidden -PassThru).Id`;
-      // 90 s: with every core busy, PowerShell alone took over 30 s to start (seen 2026-12-10), and the phone was lost.
-      const { stdout } = await run('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { timeout: 90000 });
-      return Number(stdout.trim()) || null;
+  // What it prints goes to data/logs/phones/<serial>.txt (and .errors.txt), read when a start fails.
+  async spawnEmulator(args, device) {
+    let files = [];
+    if (device) {
+      files = [path.join(PHONE_LOGS, `${device.serial}.txt`), path.join(PHONE_LOGS, `${device.serial}.errors.txt`)];
+      try {
+        fs.mkdirSync(PHONE_LOGS, { recursive: true });
+        for (const f of files) fs.rmSync(f, { force: true });
+      } catch {
+        files = []; // still held by an old emulator: start without saving its output
+      }
+      device.logFiles = files;
     }
-    const proc = spawn(cfg.EMULATOR, args, { detached: true, stdio: 'ignore' });
+    const q = (a) => `'${String(a).replace(/'/g, "''")}'`;
+    if (process.platform === 'win32') {
+      const quoted = args.map(q).join(',');
+      const redirect = files.length ? ` -RedirectStandardOutput ${q(files[0])} -RedirectStandardError ${q(files[1])}` : '';
+      // The process id comes back in a file, not on PowerShell's output: an emulator whose output is saved to a file
+      // inherits PowerShell's handles, and the server would wait on that output until the phone closes.
+      const idFile = path.join(os.tmpdir(), `handset-emulator-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`);
+      const ps = `Set-Content -LiteralPath ${q(idFile)} -Value (Start-Process -FilePath ${q(cfg.EMULATOR)} -ArgumentList ${quoted} -WindowStyle Hidden${redirect} -PassThru).Id`;
+      // 90 s: with every core busy, PowerShell alone took over 30 s to start (seen 2026-12-10), and the phone was lost.
+      await new Promise((resolve, reject) => {
+        const child = spawn('powershell', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: 'ignore', windowsHide: true });
+        const timer = setTimeout(() => {
+          child.kill();
+          reject(new Error('starting the emulator took over 90 s'));
+        }, 90000);
+        child.on('exit', () => (clearTimeout(timer), resolve()));
+        child.on('error', (e) => (clearTimeout(timer), reject(e)));
+      });
+      try {
+        return Number(fs.readFileSync(idFile, 'utf8').trim()) || null;
+      } catch {
+        return null; // adb still finds the phone by its port
+      } finally {
+        fs.rmSync(idFile, { force: true });
+      }
+    }
+    const fd = files.length ? fs.openSync(files[0], 'w') : null;
+    const proc = spawn(cfg.EMULATOR, args, { detached: true, stdio: fd === null ? 'ignore' : ['ignore', fd, fd] });
+    if (fd !== null) fs.closeSync(fd);
     proc.unref();
     return proc.pid;
   }
@@ -910,7 +1120,7 @@ class DevicePool extends EventEmitter {
       ...cfg.emulatorDisplayArgs(),
     ];
     log('pool', `booting ${device.serial} (${this.kindOf(device.avd)})`);
-    this.spawnEmulator(args)
+    this.spawnEmulator(args, device)
       .then(async (pid) => {
         device.pid = pid;
         device.spawnedAt = Date.now();
@@ -930,6 +1140,15 @@ class DevicePool extends EventEmitter {
           return this.destroy(device);
         }
         log('pool', `${device.serial} failed to boot: ${err.message}`);
+        if (err.snapshot) {
+          // Not a failure to count: make the snapshot again (after a hypervisor switch, every kind of phone's).
+          if (!this.rebuildTried.has(device.avd)) {
+            this.rebuildSnapshots(err.driver ? [device.avd, ...Object.values(cfg.PHONES)] : [device.avd]);
+            return this.destroy(device);
+          }
+          // Made again already and still broken: say so to whoever waits, instead of starting it over and over.
+          this.failWaiters(device.avd, `The ${this.kindOf(device.avd)} phone can't start on this PC right now (${err.reason || err.message}). Run "npm run setup -- --force" in the project folder, then open the app again.`);
+        }
         this.failures++;
         if (this.failures >= 3) {
           this.pausedUntil = Date.now() + 60000;
@@ -944,9 +1163,21 @@ class DevicePool extends EventEmitter {
   async waitForBoot(device) {
     let deadline = Date.now() + cfg.BOOT_TIMEOUT_MS;
     let extended = false;
-    for (;;) {
+    const why = () => {
+      const reason = failureReason(phoneOutput(device));
+      return reason ? ` (the emulator said: ${reason})` : '';
+    };
+    for (let round = 0; ; round++) {
       if (!this.devices.includes(device)) throw new Error('emulator exited');
-      if (!alive(device.pid)) throw new Error('emulator exited');
+      if (!alive(device.pid)) throw new Error(`emulator exited${why()}`);
+      if (round % 8 === 7) {
+        // A snapshot that cannot run here fails at once: no need to wait out the time limit.
+        const text = phoneOutput(device);
+        if (SNAPSHOT_BROKEN.test(text)) {
+          const reason = failureReason(text);
+          throw Object.assign(new Error(`its saved start-up state does not load on this PC (${reason})`), { snapshot: true, driver: DRIVER_CHANGED.test(text), reason });
+        }
+      }
       const out = await shell(device.serial, 'getprop sys.boot_completed', { timeout: 5000 }).catch(() => '');
       if (out.trim() === '1') break;
       if (Date.now() >= deadline) {
@@ -958,12 +1189,14 @@ class DevicePool extends EventEmitter {
           deadline = Date.now() + cfg.BOOT_TIMEOUT_MS;
           log('pool', `${device.serial} is slow to start; giving it more time`);
         } else {
-          throw new Error('timed out');
+          throw new Error(`timed out${why()}`);
         }
       }
       await sleep(250);
     }
     device.bootedAt = Date.now();
+    // It started from its snapshot: note the driver it runs under (profiles made before this was noted learn it here).
+    if (this.driver && !fs.existsSync(DRIVER_FILE(device.avd))) fs.writeFile(DRIVER_FILE(device.avd), this.driver, () => {});
     // Root lets Android Emulator Online save and restore app sign-ins. adbd restarts, so do it before anything connects.
     await adb(device.serial, ['root'], { timeout: 20000 }).catch(() => {});
     await adb(device.serial, ['wait-for-device'], { timeout: 30000 }).catch(() => {});

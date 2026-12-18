@@ -35,6 +35,14 @@ const ERROR_TEXT = /invalid|incorrect|wrong|doesn.?t match|don.?t match|not matc
 // Never press these, whatever else matches.
 // (Short words carry word edges so "Showroom login" or "Hotpot" are not blocked by "show" / "otp".)
 const NEVER = /google|\bapple\b|facebook|microsoft|github|twitter|forgot|reset|\botps?\b|register|registration|sign[- ]?up|create|new account|\bshow\b|\bhide\b|terms|privacy|policy|\bhelp\b|cancel|deny|don.?t|not now|no thanks|\blater\b|\bclose\b|delete|remove|logout|log[- ]?out|sign[- ]?out/i;
+// Buttons that send the form and ask the app to send a one-time code ("Get OTP", "Send code", "Login with OTP").
+// Used only to send a form we filled in; never "Resend OTP" or "Didn't get the OTP?".
+const SEND_CODE = /^(?:get|send|request|generate|receive)\s+(?:an?\s+|the\s+|my\s+)?(?:otp|code|sms|sms code|verification code|one[- ]?time (?:password|code|pin)|login code)$|^(?:continue|proceed|log ?in|login|sign ?in|verify)\s+(?:with|via|using)\s+(?:otp|sms|code)$|^send sms$/i;
+const SEND_CODE_NEVER = /resend|didn.?t|not received|forgot|reset/i;
+// Text of a screen asking for a one-time code (the step after "Get OTP").
+const CODE_SCREEN = /\b(?:otp|one[- ]?time (?:password|code|pin)|verification code|security code|sms code|enter (?:the )?(?:\d[- ]digit )?code|code (?:has been |was )?sent|sent (?:you )?(?:an? |the )?(?:otp|code))\b/i;
+// A field asking for a secret step of signing in: password, PIN or code.
+const AUTH_STEP_FIELD = /pass(?:word|code)|\bm?-?pin\b|\botp\b|one[- ]?time|verification|\bcode\b|2fa|two[- ]?factor/i;
 // Ways from a welcome screen into the sign-in form. Looked for before any other button: a big "Get started" next to
 // a small "I already have an account" usually leads to signing up instead.
 const SIGN_IN_ENTRY = new RegExp(
@@ -797,7 +805,37 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     findButton(ui, SUBMIT, y) ||
     findButton(ui, SUBMIT) ||
     findByText(ui, SUBMIT, NEVER, (n) => n.y <= y) ||
-    findByText(ui, SUBMIT);
+    findByText(ui, SUBMIT) ||
+    findByText(ui, SEND_CODE, SEND_CODE_NEVER, (n) => n.y <= y) ||
+    findByText(ui, SEND_CODE, SEND_CODE_NEVER);
+  // The form last sent: its fields and texts, to tell the app's next step from the same form shown again.
+  const fieldKey = (n) => `${n.bounds}|${n.hint}|${fieldName(n)}|${n.password ? 1 : 0}`;
+  const rememberSent = (ui, inputs) => {
+    st.lastForm = { keys: new Set(inputs.map(fieldKey)), labels: new Set(ui.nodes.map((n) => n.label).filter(Boolean)) };
+  };
+  // After something was sent: the next step asks for what this account has no saved value for (a one-time code, or a
+  // password that was not saved). Returns { what: 'code' | 'password' | 'field', field } or null.
+  const askedFor = (ui, inputs) => {
+    if (!st.lastForm) return null;
+    const codeText = ui.nodes.some((n) => !n.editable && n.label && n.label.length < 120 && CODE_SCREEN.test(n.label) && !st.lastForm.labels.has(n.label));
+    const fresh = inputs.filter((n) => n.text === '' && !st.lastForm.keys.has(fieldKey(n)));
+    if (codeText && (fresh.length || !inputs.length)) return { what: 'code', field: fresh[0] || null };
+    const about = (n) => `${n.hint} ${n.label} ${fieldName(n)}`;
+    const field = fresh.find((n) => (n.password ? st.si >= secret.length : st.pi >= plain.length && AUTH_STEP_FIELD.test(about(n))));
+    if (!field) return null;
+    return { what: /\b(otp|one[- ]?time|verification|code)\b/i.test(about(field)) ? 'code' : field.password ? 'password' : 'field', field };
+  };
+  // Stop and leave that step to the person: its box selected, ready to type in. Not a finished sign-in (nothing saved).
+  const handOver = async (ask, ui) => {
+    if (ask.field) await press(ask.field, ui).catch(() => {});
+    const done = st.lastForm ? 'Sent the saved details.' : 'Filled in the saved details.';
+    const name = ask.field && (ask.field.hint || ask.field.label);
+    const message =
+      ask.what === 'code'
+        ? `${done} Now type the one-time code (OTP) on the phone.`
+        : `${done} This account has no saved ${ask.what === 'password' ? 'password' : name ? `“${name}”` : 'value for the next box'}: type it on the phone and continue.`;
+    return { ok: false, handOver: true, message };
+  };
   const resetScreen = () => {
     st.screen = { typed: [], submitted: false, switched: false, custom: new Map() };
   };
@@ -863,6 +901,10 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     if (inputs.length) {
       st.clearReads = 0;
       st.idleSince = 0;
+      if (st.lastForm && (st.screen.submitted || st.done)) {
+        const ask = askedFor(ui, inputs);
+        if (ask && !newError(ui)) return handOver(ask, ui);
+      }
       // Still the screen we just submitted? Then the values we typed are still in its fields, unless it now also
       // asks for something we still have a value for (a two-step sign-in that keeps the email on screen).
       if (st.screen.submitted) {
@@ -1037,9 +1079,17 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       if (!verified) return { ok: false, unsent: true, message: 'The saved details could not be entered correctly, so nothing was sent. Sign in on the phone.' };
       if (!st.screen.typed.length) {
         const target = inputs.find((n) => n.text === '');
+        if (target && (st.pi || st.si) && (target.password || AUTH_STEP_FIELD.test(`${target.hint} ${target.label} ${fieldName(target)}`))) {
+          return handOver({ what: /\b(otp|one[- ]?time|verification|code)\b/i.test(`${target.hint} ${target.label}`) ? 'code' : target.password ? 'password' : 'field', field: target }, current);
+        }
         const what = !target ? 'details that are already filled in' : target.password ? 'a password' : `“${target.hint || 'a value'}”`;
         return { ok: false, message: `The app asks for ${what}, but this account has no more saved values for that kind of field.` };
       }
+
+      // A password box this account has no saved value for: never send the form without it (that is a failed attempt
+      // on the app's real server). The person types it.
+      const noPassword = st.si >= secret.length && signInFields(current).find((n) => n.password && n.text === '');
+      if (noPassword) return handOver({ what: 'password', field: noPassword }, current);
 
       // Press the app's button (positions from a keyboard-free read). Enter only right after a password, when the
       // form has no recognisable button: anywhere else Enter can send a message or submit something else.
@@ -1062,6 +1112,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
       check(); // Stop pressed: the details stay typed in, but nothing is sent
       st.screen.before = new Set(current.nodes.map((n) => n.label).filter(Boolean));
       st.screen.submittedAt = Date.now();
+      rememberSent(current, signInFields(current));
       if (button) await press(button, current);
       else {
         await press(last, current);
@@ -1074,6 +1125,8 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
     // No text fields on screen, but an on-screen keypad auth step (e.g. 4-digit MPIN/PIN dots or keypad-only phone).
     const keypadKind = keypad ? looksLikeKeypadAuth(ui) : null;
     if (keypad && st.done && keypadKind) {
+      const ask = askedFor(ui, []);
+      if (ask) return handOver(ask, ui);
       // Still sitting on a keypad-only auth screen (e.g. wrong MPIN): wait or report instead of counting 0..9 as signed in.
       const said = newError(ui);
       if (said) return { ok: false, message: `Still on the sign-in screen. The app says: “${said.label}”` };
@@ -1113,6 +1166,7 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
         }
         st.screen.submitted = true;
         st.screen.submittedAt = Date.now();
+        rememberSent(after || ui, []);
         await finishSubmit(after || ui);
         continue;
       }
@@ -1120,6 +1174,9 @@ async function signIn({ serial, pkg, prepare, launch, fields, io, onStep, onLogi
 
     // No text fields on screen.
     if (st.done) {
+      // A code screen with boxes the app draws itself: the person types the code (not "signed in").
+      const ask = askedFor(ui, []);
+      if (ask) return handOver(ask, ui);
       // Make sure the form is really gone, not just behind a loading screen. A screen with real content counts at
       // once; a sparse one (maybe a loader) must stay for three quick looks (~1 s) with the fast reader.
       if (++st.clearReads >= (io.a11y ? 3 : 2) || ui.nodes.filter((n) => n.label).length >= 4) return { ok: true, message: '' };

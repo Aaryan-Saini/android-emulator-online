@@ -256,6 +256,7 @@ Not yet.
 - **The phone screen stays black in another browser.** It is not on `https://` or `localhost`, so the browser will not decode video. Use the tunnel above.
 - **A phone crashed.** The session moves to a fresh phone with the same app on its own, and the crash is written to `data/logs/crashes.log`. On Windows, `scripts\enable-crash-dumps.ps1` (as administrator, once) also records where it crashed.
 - **Setup fails to boot a phone.** Virtualization is usually off, or the Android 15 image is missing. `npm run setup -- --force` tries again from scratch.
+- **"Preparing this kind of phone again".** Phones start from a saved start-up state, and it only runs under the virtual machine driver it was made with. After Windows switches between its own hypervisor and Google's AEHD driver (or that state goes missing), every start would fail, so the server notices and makes it again by itself: about 4 minutes, once, and the waiting app then opens. This also carries on across a server restart. Why a phone failed to start is in `data/logs/server.log`, and everything the emulator printed in `data/logs/phones/`.
 
 </details>
 

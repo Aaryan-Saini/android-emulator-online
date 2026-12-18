@@ -483,6 +483,9 @@ async function main() {
   console.log(`Saving snapshot "${cfg.SNAPSHOT}"…`);
   const saved = await adb(serial, ['emu', 'avd', 'snapshot', 'save', cfg.SNAPSHOT], { timeout: 180000 });
   if (!/OK/.test(saved.stdout)) throw new Error(`Snapshot failed: ${saved.stdout}`);
+  // The driver it was made under (server/pool.js makes it again after the PC switches to another one).
+  const driver = ((accel.match(/^\s*([A-Za-z]+)\s*(?:\([^)]*\))?\s*is installed and usable/m) || [])[1] || '').toUpperCase();
+  if (driver) fs.writeFileSync(path.join(avdDir, 'handset-driver.txt'), driver);
   await kill(result);
   const summary = `${chosen.name} graphics, ${chosen.lcd.w}x${chosen.lcd.h}, ${RAM_MB} MB, ${CORES} cores`;
   // data/emulator.json: the default profile ("avd") and the kinds of phone visitors can choose ("phones").

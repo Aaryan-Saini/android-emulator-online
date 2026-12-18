@@ -93,7 +93,8 @@ class SessionManager {
         const p = pool.position(s);
         // On this PC every phone ahead in the line is the owner's own (the two-phone page asks for two at once, and
         // phones start one at a time), so it never says "in line" there.
-        const message = p > 0 && p <= booting ? 'Starting a fresh phone'
+        const message = pool.rebuilding && pool.rebuilding.has(cfg.avdFor(s.phone)) ? 'Preparing this kind of phone again'
+          : p > 0 && p <= booting ? 'Starting a fresh phone'
           : full && s.local ? 'Not enough memory for another phone'
           : s.local ? 'Starting your other phone first'
           : 'Waiting for a free phone';
@@ -919,11 +920,11 @@ class SessionManager {
           store.rememberFillMode(app.id, 'typed');
         }
       }
-      log('session', `${session.id.slice(0, 6)} sign-in as "${account.name}" ${result.ok ? 'done' : 'failed'} in ${secs()}s${result.message ? `: ${result.message}` : ''}`);
+      log('session', `${session.id.slice(0, 6)} sign-in as "${account.name}" ${result.ok ? 'done' : result.handOver ? 'handed over' : 'failed'} in ${secs()}s${result.message ? `: ${result.message}` : ''}`);
       if (session.login === login) session.login = null;
       if (result.ok && current()) session.signedInAs = account.id;
       this.persistSoon();
-      report(result.ok ? 'done' : 'failed', { message: result.message, seconds: Number(secs()) });
+      report(result.ok ? 'done' : result.handOver ? 'handover' : 'failed', { message: result.message, seconds: Number(secs()) }); // handover: the person types the next step (an OTP, a password not saved)
       // Save this sign-in so the next switch back takes seconds.
       if (result.ok && root && current()) {
         session.stateBusy = sleep(1500)

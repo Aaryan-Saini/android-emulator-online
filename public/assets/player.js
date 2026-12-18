@@ -460,6 +460,7 @@
         return overlay(
           status.message || (status.position > 0 ? 'Waiting for a free phone' : 'Getting your phone ready'),
           status.message === 'Starting a fresh phone' ? 'This takes about fifteen seconds.'
+            : status.message === 'Preparing this kind of phone again' ? 'Its saved start-up state stopped working on this computer (for example after Windows changed how it runs virtual machines), so it is being set up again. About 4 minutes, once. Your app opens by itself after.'
             : status.message === 'Not enough memory for another phone' ? 'End a phone you are not using, or close another program. This one starts by itself as soon as it fits.'
             : status.message === 'Starting your other phone first' ? 'Phones start one at a time, so each one starts sooner. This one is next.'
             : status.position > 1 ? `You are number ${status.position} in line.` : status.position === 1 ? 'You are next in line.' : '',
@@ -956,6 +957,11 @@
       } else if (msg.type === 'login') {
         if (msg.state === 'cancelled') {
           login = null; // stopped (here, or in another tab showing this phone)
+        } else if (msg.state === 'handover') {
+          // The rest is for the person to type (a one-time code, or a password this account has not saved).
+          login = null;
+          currentAccount = null;
+          toast(msg.message, 9000);
         } else if (msg.state === 'done') {
           login = null;
           currentAccount = msg.id;
